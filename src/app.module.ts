@@ -22,6 +22,13 @@ import { AuthExceptionFilter } from './common/filters/auth-exception.filter';
 import { InstancesModule } from './modules/instances/instances.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { ControlPlaneModule } from './modules/control-plane/control-plane.module';
+import { InvoicesModule } from './modules/invoices/invoices.module';
+import { CouponsModule } from './modules/coupons/coupons.module';
+import { WalletModule } from './modules/wallet/wallet.module';
+import { SupportModule } from './modules/support/support.module';
+import { StudioModule } from './modules/studio/studio.module';
+import { WebhooksModule } from './modules/webhooks/webhooks.module';
+import { PaymentsModule } from './modules/payments/payments.module';
 
 @Module({
   imports: [
@@ -45,6 +52,13 @@ import { ControlPlaneModule } from './modules/control-plane/control-plane.module
     ControlPlaneModule,
     InstancesModule,
     AdminModule,
+    InvoicesModule,
+    CouponsModule,
+    WalletModule,
+    SupportModule,
+    StudioModule,
+    WebhooksModule,
+    PaymentsModule,
   ],
   controllers: [AppController],
   providers: [

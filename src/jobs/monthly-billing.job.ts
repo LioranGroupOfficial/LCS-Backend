@@ -11,6 +11,7 @@ import {
 import { createNotification } from '../modules/notifications/notifications.service';
 import { sendEmail, invoiceGeneratedTemplate } from '../integrations/email';
 import { formatPaiseToRupees } from '../modules/billing/plans';
+import { RenewalLeaseService } from './renewal-lease.service';
 
 export interface BillingCycleOptions {
   periodType?: 'CURRENT_MONTH' | 'PREVIOUS_MONTH' | 'ALL_UNBILLED' | 'CUSTOM';
@@ -189,8 +190,14 @@ export async function processMonthlyBillingInvoices(
 
 @Injectable()
 export class MonthlyBillingJob {
+  constructor(private readonly lease: RenewalLeaseService) {}
   process(options: BillingCycleOptions = {}) {
     return processMonthlyBillingInvoices(options);
+  }
+  async processCron() {
+    const owner = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    if (!await this.lease.acquire('monthly-renewals', owner, 30 * 60 * 1000)) throw new Error('RENEWAL_JOB_ALREADY_RUNNING');
+    try { return await processMonthlyBillingInvoices(); } finally { await this.lease.release('monthly-renewals', owner); }
   }
 }
 

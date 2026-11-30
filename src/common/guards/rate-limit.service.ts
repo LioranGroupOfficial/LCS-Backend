@@ -11,6 +11,8 @@ const LIMITS: Record<string, { maxRequests: number; windowMs: number }> = {
   forgot_password: { maxRequests: 5, windowMs: 60 * 60 * 1000 },
   reset_password: { maxRequests: 5, windowMs: 15 * 60 * 1000 },
   database_reconnect: { maxRequests: 10, windowMs: 60 * 1000 },
+  create_order: { maxRequests: 10, windowMs: 15 * 60 * 1000 },
+  ticket_create: { maxRequests: 5, windowMs: 60 * 60 * 1000 },
 };
 
 @Injectable()

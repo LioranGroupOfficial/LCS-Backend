@@ -51,6 +51,11 @@ export interface RazorpayPaymentEntity {
   amount: number;
   currency: string;
   status: string;
+  captured?: boolean;
+  method?: string;
+  notes?: Record<string, string>;
+  error_code?: string | null;
+  error_description?: string | null;
 }
 
 export async function fetchRazorpayPayment(paymentId: string): Promise<RazorpayPaymentEntity> {
@@ -59,5 +64,14 @@ export async function fetchRazorpayPayment(paymentId: string): Promise<RazorpayP
 
 export async function fetchRazorpayOrderPayments(orderId: string): Promise<{ items: RazorpayPaymentEntity[] }> {
   return getRazorpayClient().orders.fetchPayments(orderId) as unknown as { items: RazorpayPaymentEntity[] };
+}
+
+export function verifyWebhookSignature(body: string, signature: string): boolean {
+  const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  if (!secret) throw new Error('RAZORPAY_WEBHOOK_SECRET is not configured');
+  const expected = crypto.createHmac('sha256', secret).update(body).digest('hex');
+  const expectedBuffer = Buffer.from(expected, 'utf8');
+  const receivedBuffer = Buffer.from(signature, 'utf8');
+  return expectedBuffer.length === receivedBuffer.length && crypto.timingSafeEqual(expectedBuffer, receivedBuffer);
 }
 

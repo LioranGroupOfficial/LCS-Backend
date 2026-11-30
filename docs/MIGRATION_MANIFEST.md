@@ -69,6 +69,23 @@ Provisioning compatibility limitations still requiring pre-cutover hardening:
 - Free-tier creation intentionally delegates to the existing source-compatible `provisionFreeSharedTenant` signature. Optional admin `database_name`/quota request fields are schema-validated but are not yet passed into that function; do not advertise those options as effective until a dedicated parity change is reviewed.
 - Reconciliation is injectable and callable from the admin list path for compatibility, but production scheduling must move to a durable single-execution job before removing the Next implementation.
 
+Billing, payments, support and scheduled-work phase completed in this change:
+
+- `src/modules/invoices/` covers customer invoice listing/detail, billing estimate, Razorpay checkout order creation and payment verification. Amounts remain integer paise in all gateway/database writes; existing invoice status transitions and the ₹5 minimum remain in the copied billing service.
+- `src/modules/admin/admin-billing.controller.ts` covers invoice generation, invoice listing, live usage, manual mark-paid and void operations. `InvoicesService` uses conditional invoice updates and payment lookup checks to prevent duplicate payment side effects.
+- `src/modules/payments/` centralizes Razorpay order, payment lookup and constant-time checkout/webhook signature helpers. `main.ts` enables `rawBody:true`; the webhook rejects requests when the exact raw body is unavailable.
+- `src/modules/webhooks/` covers `POST /api/webhooks/razorpay`, preserving account-verification and invoice payment event handling with already-paid checks, payment status transitions and audit records.
+- `src/modules/coupons/` covers customer validation plus admin list/create/update/delete. Scope, expiry, redemption and integer discount behavior remain in the copied coupon service.
+- `src/modules/wallet/` covers admin wallet adjustment and reuses the existing atomic paise ledger service.
+- `src/modules/support/` covers customer ticket list/create/reply/close plus admin/support reply/status changes, including internal-message visibility, notifications, email delivery and role guards. `ticket_create` uses the existing process-local limiter window.
+- `src/modules/notifications/` now exposes customer list/mark-read/unread-count routes while retaining the existing notification persistence helper.
+- `src/modules/studio/` ports the 60-second JWE handoff claims, legacy token hash path, conditional single-use redemption, shared-tenant ownership/state checks and Studio CORS/no-store headers.
+- `src/jobs/` now has a durable `RenewalLease` collection model and a `monthly-renewals` lease around the Nest cron route. The route fails closed when `CRON_SECRET`/`AUTH_SECRET` is configured and no matching Bearer header is supplied. No scheduler or cron execution was started during this change.
+
+This wave adds 29 Nest HTTP methods for the remaining listed business-operation scope: billing/estimate (1), invoices (4), admin billing (5), coupons/admin coupons (5), Razorpay webhook (1), renewal cron (1), Studio handoff (2), wallet (1), customer tickets (4), admin support (2), and notifications (3). The original Next handlers remain present for rollback and must not run simultaneously with the Nest renewal processor after cutover.
+
+Staging-only verification remains mandatory for gateway order creation, raw-body signature verification, webhook duplicate delivery, invoice/payment races, account-verification reconciliation, email rendering/delivery, Studio redemption replay, distributed renewal lease contention and the newly created lease collection/index.
+
 ## Scope and source-of-truth rules
 
 The running implementation is the source of truth. `docs/API.md`, `docs/ARCHITECTURE.md`, `docs/OPERATIONS_RUNBOOK.md` and portions of `README.md` describe an older application shape and must not be used as an endpoint inventory without checking the route files.
@@ -143,24 +160,24 @@ Contract notation: `U` = `requireUserAPI`; `V` = verified email; `C` = account-v
 
 | Method | Path | Guard | Request contract | Success response | Explicit statuses | Target controller |
 |---|---|---|---|---|---|---|
-| GET | `/api/billing/estimate` | C | no body | `{estimate}` from current IST usage and unbilled invoice boundary | 200 | `BillingController.estimate` |
+| GET | `/api/billing/estimate` | C | no body | `{estimate}` from current IST usage and unbilled invoice boundary | 200 | `InvoicesController.estimate` |
 | POST | `/api/coupons/validate` | U | JSON `{code,planId?,instanceId?}`; route passes customer id | `{valid,...coupon result}` or error object | 200, 400 | `CouponsController.validate` |
-| GET | `/api/invoices` | C | no body | `{invoices}` for current customer | 200 | `InvoicesController.listCustomer` |
-| GET | `/api/invoices/:id` | C | path `id` | `{invoice}` after customer ownership check | 200, 404 | `InvoicesController.getCustomer` |
+| GET | `/api/invoices` | C | no body | `{invoices}` for current customer | 200 | `InvoicesController.list` |
+| GET | `/api/invoices/:id` | C | path `id` | `{invoice}` after customer ownership check | 200, 404 | `InvoicesController.get` |
 | POST | `/api/invoices/:id/checkout` | C | path `id`; no body | Paid-zero path returns `{success:true,message}`; otherwise Razorpay order payload with invoice identifiers | 200, 400, 403, 404 | `InvoicesController.checkout` |
 | POST | `/api/invoices/:id/verify` | C | JSON `{razorpay_order_id,razorpay_payment_id,razorpay_signature}` | `{success:true,message}`; marks invoice/payment and sends receipt | 200, 400, 403, 404 | `InvoicesController.verify` |
 | POST | `/api/webhooks/razorpay` | signed webhook; no session | raw JSON text; required `x-razorpay-signature`; handles `payment.captured`, `order.paid`, `payment.failed` | `{status:'ok',received:true}` | 200, 400, 500 | `RazorpayWebhookController` |
-| POST | `/api/cron/renewals` | bearer check intended; see risk R-04 | no body or JSON billing options; reads `authorization` | `{success:true,timestamp,result}` | 200, 401, 500 | `BillingCronController` |
+| POST | `/api/cron/renewals` | bearer check; distributed renewal lease | no body; reads `authorization` | `{success:true,timestamp,result}` | 200, 401, 409, 500 | `RenewalsController.run` |
 | POST | `/api/admin/billing/generate` | A | optional JSON `BillingCycleOptions`: `periodType`, `customerId`, `startDate`, `endDate`, `forceGenerate` | monthly billing result or customer no-invoice message | 200, 400, 500 | `AdminBillingController.generate` |
-| GET | `/api/admin/billing/invoices` | A | query `status?`, `customerId?`, `search?` | `{success:true,invoices}` | 200 | `AdminBillingController.invoices` |
+| GET | `/api/admin/billing/invoices` | A | query `status?`, `customerId?`, `search?` | `{success:true,invoices}` | 200 | `AdminBillingController.list` |
 | GET | `/api/admin/billing/usage` | A | no body | `{success:true,usage}` from all-customer live usage | 200 | `AdminBillingController.usage` |
 | POST | `/api/admin/billing/invoices/:id/mark-paid` | A | optional JSON `{reference?}` | `{success:true,message}`; creates payment/audit/notification | 200, 400, 404 | `AdminBillingController.markPaid` |
 | POST | `/api/admin/billing/invoices/:id/void` | A | optional JSON `{reason?}` | `{success:true,message}` | 200, 400, 404 | `AdminBillingController.void` |
 | GET | `/api/admin/coupons` | A | no body | `{success:true,coupons}` | 200 | `AdminCouponsController.list` |
 | POST | `/api/admin/coupons` | A | JSON destructured coupon fields: `code`, `discountPercentage`, `description?`, `scope?`, `planIds?`, `customerId?`, `instanceId?`, `expiresAt?`, `maxRedemptions?` | `{success:true,coupon}` | 200, 400 | `AdminCouponsController.create` |
-| PATCH | `/api/admin/coupons/:id` | A | partial JSON `{enabled?,maxRedemptions?,expiresAt?}` | `{success:true,coupon}` | 200, 404 | `AdminCouponsController.patch` |
+| PATCH | `/api/admin/coupons/:id` | A | partial JSON `{enabled?,maxRedemptions?,expiresAt?}` | `{success:true,coupon}` | 200, 404 | `AdminCouponsController.update` |
 | DELETE | `/api/admin/coupons/:id` | A | path `id` | `{success:true,message}` | 200, 404 | `AdminCouponsController.remove` |
-| POST | `/api/admin/wallet/adjust` | A | JSON `{targetUserId,amountRupees?,amountPaise?,isCredit,reason}`; reason min 3 chars | `{success:true,wallet,transaction}` | 200, 400, 500 | `AdminWalletController.adjust` |
+| POST | `/api/admin/wallet/adjust` | A | JSON `{targetUserId,amountRupees?,amountPaise?,isCredit,reason}`; reason min 3 chars | `{success:true,wallet,transaction}` | 200, 400, 500 | `WalletController.adjust` |
 
 ### Customer account, legal, notifications and support
 
@@ -172,7 +189,7 @@ Contract notation: `U` = `requireUserAPI`; `V` = verified email; `C` = account-v
 | POST | `/api/customer/legal` | U | JSON `{policyIds:string[]}`; all must be active | `{success:true}`; immutable acceptances, audits, notification, email | 200, 400, 404 | `CustomerLegalController.accept` |
 | GET | `/api/customer/notifications` | U | no body | `{notifications}` max 30 newest | 200 | `NotificationsController.list` |
 | POST | `/api/customer/notifications` | U | no body | `{success:true}`; marks all read | 200 | `NotificationsController.markAllRead` |
-| GET | `/api/customer/notifications/unread-count` | U | no body | `{count}` | 200 | `NotificationsController.unreadCount` |
+| GET | `/api/customer/notifications/unread-count` | U | no body | `{count}` | 200 | `NotificationsController.unread` |
 | GET | `/api/customer/free-tier` | C | no body | shared-hosting status, quota, safe owned databases and usage; connection URI removed | 200, 409 | `FreeTierController.get` |
 | POST | `/api/customer/free-tier` | C | tenant input; route forces `external_owner_id` to session user and `plan:'free'`; optional `database_name`, `storage_quota_bytes` | `{success:true,database,credentials}` | 200, 400, 409 | `FreeTierController.create` |
 | GET | `/api/customer/free-tier/:tenantId/usage` | C | path `tenantId` is dashboard allocation id | `{usage,fetchedAt}`; `Cache-Control`/`Pragma` no-store | 200, 404, 409, 503 | `FreeTierController.usage` |
@@ -412,7 +429,7 @@ Target config validates production requirements at startup, especially `AUTH_SEC
 | R-02 | Critical | Session cookie is the identity boundary and currently uses iron-session-compatible encrypted cookie state. | Preserve cookie name/options/format or implement dual-cookie validation; do not cut over with forced logout. |
 | R-03 | High | `rate-limit` is process-local memory. Vercel/serverless instances do not share it, and Nest replicas will not share it either. | Use a shared limiter keyed by trusted client/user identity; retain current limits and anti-enumeration semantics. |
 | R-04 | High | Cron auth only rejects a mismatching header when a header is present: `if (cronSecret && authHeader && authHeader !== ...)`. Missing authorization can pass when a secret exists. | Preserve only after product/security decision; recommended parity patch is a pre-cutover security fix requiring `authHeader !== expected`. |
-| R-05 | High | Webhook and payment verify paths are idempotent by status checks but not protected by a durable event/idempotency record or transaction. | Add durable event identity/conditional updates before running both Next and Nest consumers. Never double-credit or double-mark invoices. |
+| R-05 | High | The Nest webhook and invoice verification paths use conditional invoice state updates and payment lookup checks, but the historical Payment schema has no unique payment-event identity and the Next consumer remains live during transition. | Complete staging duplicate-delivery/race verification, then route webhook traffic to exactly one consumer and add a durable event identity if required by observed gateway delivery behavior. Never double-credit or double-mark invoices. |
 | R-06 | High | Account deletion is a long non-transactional cascade across tickets, messages, instances, billing, policies, notifications and user. Partial failure can leave orphaned data. | Implement an explicit deletion saga/transaction capability and retry/reconciliation; keep existing blocking checks. |
 | R-07 | High | Hosting admin page performs reconciliation mutation during a render; hosting list/page and API enrichment perform per-node and per-customer lookups. | Move reconciliation to a job/explicit command and batch node/instance/owner queries. |
 | R-08 | High | `getAllCustomersLiveUsage`, renewal processing and customer estimates use loops with per-customer/per-instance invoice queries. | Preserve arithmetic first; optimize later with bulk reads/aggregation and measure query counts. |
@@ -432,9 +449,9 @@ Target config validates production requirements at startup, especially `AUTH_SEC
 3. **Port persistence.** **Completed in this phase:** LioranDB driver, custom adapter compatibility, all 20 models, collection/index initialization, ObjectId behavior and environment validation. No database connection was opened by this audit/build.
 4. **Port crypto/session/auth.** Implement AES-256-GCM ciphertext compatibility, Argon2 verification, iron-session cookie compatibility, auth guards, OTP/password reset/email and audit side effects. Run dual-read/session compatibility before changing traffic.
 5. **Port cross-cutting services.** Audit, notifications, policies, rate limiting, plans, validation, error mapping and wallet. Replace rate limiting with shared storage before production.
-6. **Port billing/payments.** Usage arithmetic, invoices, coupons, Razorpay order/verify/webhook, account verification and renewal job. Add durable idempotency/event guards and compare old/new outputs.
+6. **Port billing/payments.** **Completed scoped wave:** usage arithmetic, invoices, coupons, Razorpay order/verify/webhook, account verification reuse, wallet adjustment, support/notifications, Studio handoff and renewal route with durable lease. Staging gateway/event/race verification remains mandatory.
 7. **Port control-plane adapters.** LioranDB admin client, URL/SSRF validation, tenant types, shared hosting, hosting allocation, provisioning/reconciliation/telemetry, cleanup and reset. This is the highest operational-risk wave.
-8. **Port controllers in low-risk to high-risk order.** Notifications/profile/read-only customer queries → support/policies → invoices/coupons → instance/user/credentials → shared hosting/hosting admin → destructive admin actions → webhooks/cron.
+8. **Port controllers in low-risk to high-risk order.** **Remaining listed business routes are now adapted:** notifications, support, invoices/coupons, wallet, Studio, webhooks and cron are present in Nest; the original Next handlers remain for rollback until staged parity verification and a one-consumer cutover.
 9. **Switch the Next UI boundary.** Keep the same `/api` paths through a reverse proxy or Next rewrites. Replace direct RSC database reads with Nest-backed calls only after controller parity; fix the known stale UI URLs through an explicit compatibility decision.
 10. **Dual-run and cut over.** Shadow read-only calls, compare normalized responses/statuses/headers, then switch one route family at a time. Keep the Next handlers operational as rollback until payment, provisioning, deletion, cleanup and Studio flows are proven.
 11. **Retire only after evidence.** Remove Next-side backend code only after traffic logs show no calls, scheduled jobs are moved, webhooks have one consumer, and rollback snapshots/operational runbooks are current.

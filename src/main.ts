@@ -4,7 +4,7 @@ import { AppModule } from './app.module';
 import { StructuredLogger } from './common/logging/structured-logger.service';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
   const logger = app.get(StructuredLogger);
   app.useLogger(logger);
   app.enableShutdownHooks();
