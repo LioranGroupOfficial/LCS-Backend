@@ -10,6 +10,7 @@ const LIMITS: Record<string, { maxRequests: number; windowMs: number }> = {
   resend_otp: { maxRequests: 3, windowMs: 10 * 60 * 1000 },
   forgot_password: { maxRequests: 5, windowMs: 60 * 60 * 1000 },
   reset_password: { maxRequests: 5, windowMs: 15 * 60 * 1000 },
+  database_reconnect: { maxRequests: 10, windowMs: 60 * 1000 },
 };
 
 @Injectable()

@@ -19,6 +19,9 @@ import { AccountVerificationModule } from './modules/account-verification/accoun
 import { CustomersModule } from './modules/customers/customers.module';
 import { CsrfInterceptor } from './common/interceptors/csrf.interceptor';
 import { AuthExceptionFilter } from './common/filters/auth-exception.filter';
+import { InstancesModule } from './modules/instances/instances.module';
+import { AdminModule } from './modules/admin/admin.module';
+import { ControlPlaneModule } from './modules/control-plane/control-plane.module';
 
 @Module({
   imports: [
@@ -39,6 +42,9 @@ import { AuthExceptionFilter } from './common/filters/auth-exception.filter';
     AccountVerificationModule,
     CustomersModule,
     HealthModule,
+    ControlPlaneModule,
+    InstancesModule,
+    AdminModule,
   ],
   controllers: [AppController],
   providers: [

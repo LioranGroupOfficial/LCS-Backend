@@ -28,6 +28,9 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     if (!DATABASE_KEYS.some((key) => present(config[key]))) {
       failures.push('MONGODB_URI or LIORANDB_URI is required in production');
     }
+    if (String(config.LIORANDB_MOCK_DRIVER).toLowerCase() === 'true') {
+      failures.push('LIORANDB_MOCK_DRIVER must not be enabled in production');
+    }
   }
 
   if (present(config.AUTH_SECRET) && config.AUTH_SECRET.trim().length < 32) {

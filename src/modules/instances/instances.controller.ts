@@ -1,0 +1,168 @@
+import { Body, Controller, Delete, Get, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { connectToDatabase, BillingInterval, ManagedDatabase, User } from '../../database';
+import { decrypt, encrypt } from '../../common/crypto';
+import { createAuditLog } from '../../common/audit';
+import { createNotification } from '../notifications/notifications.service';
+import { AccountVerifiedGuard } from '../../common/guards/auth.guards';
+import { ProvisioningService } from '../provisioning/provisioning.service';
+import { SharedHostingService } from '../shared-hosting/shared-hosting.service';
+import { CreateInstanceSchema, getZodErrorMessage } from '../../common/validation/schemas';
+import { getPlan, PLANS, formatPaiseToInr, formatPaiseToRupees } from '../billing/plans';
+import { validateCoupon, incrementCouponRedemption } from '../billing/coupons.service';
+import { calculateInstanceUsage, getCurrentMonthPeriod } from '../billing/billing.service';
+import { buildLioranDBConnectionUri, buildStudioConnectionUri, parseLioranDBConnectionUri } from '../../integrations/liorandb-admin/uri';
+import { getSharedRecordLogicalDatabaseName, getSharedTenantLogicalDatabaseName } from '../../integrations/liorandb-admin/shared-hosting';
+
+@Controller('api/instances')
+@UseGuards(AccountVerifiedGuard)
+export class InstancesController {
+  constructor(
+    private readonly provisioning: ProvisioningService,
+    private readonly sharedHosting: SharedHostingService,
+  ) {}
+
+  @Get()
+  async list(@Req() req: Request) {
+    await connectToDatabase();
+    const instances = await ManagedDatabase.find({ $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }], status: { $ne: 'TERMINATED' } }).sort({ createdAt: -1 }).lean();
+    const period = getCurrentMonthPeriod();
+    return { instances: instances.map((inst) => {
+      const plan = PLANS[inst.planId] || { name: inst.planId, hourlyRatePaise: inst.hourlyRatePaise || 100 };
+      const rate = inst.hourlyRatePaise || plan.hourlyRatePaise || 100;
+      const calc = calculateInstanceUsage(inst as any, period);
+      return { id: inst._id.toString(), name: inst.name, planId: inst.planId, planName: plan.name, hourlyRatePaise: rate, hourlyRateFormatted: `${formatPaiseToInr(rate)}/hr`, status: inst.status, host: inst.host, port: inst.port, databaseName: inst.planId === 'free' || inst.type === 'shared' ? getSharedRecordLogicalDatabaseName(inst) : inst.databaseName, backupEnabled: Boolean(inst.backupEnabled), billingStartedAt: inst.billingStartedAt ? new Date(inst.billingStartedAt).toISOString() : null, currentEstimatedUsagePaise: calc.totalPaise, currentEstimatedHours: calc.billableHours, createdAt: inst.createdAt ? new Date(inst.createdAt).toISOString() : new Date().toISOString() };
+    }) };
+  }
+
+  @Post()
+  async create(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: unknown) {
+    await connectToDatabase();
+    const user = await User.findById(req.authUser!.userId);
+    if (!user) return this.status(res, 404, { error: 'User account not found.' });
+    const parsed = CreateInstanceSchema.safeParse(body);
+    if (!parsed.success) return this.status(res, 400, { error: getZodErrorMessage(parsed.error) });
+    const { name, planId, backupEnabled, couponCode } = parsed.data;
+    const plan = getPlan(planId);
+    if (!plan) return this.status(res, 400, { error: 'Invalid database plan selected.' });
+    if (!plan.isSelfService) return this.status(res, 400, { error: `The ${plan.name} plan requires manual communication with LioranDB. Please contact ${plan.contactEmail || 'support@liorandb.com'}.` });
+    if (planId !== 'free' && !name?.trim()) return this.status(res, 400, { error: 'An instance name is required for this plan.' });
+    const currentCount = await ManagedDatabase.countDocuments({ $or: [{ customerId: user._id }, { userId: user._id }], status: { $in: ['ACTIVE', 'RUNNING', 'SUSPENDED', 'STOPPED', 'PROVISIONING'] } });
+    if (user.role !== 'admin' && currentCount >= 2) return this.status(res, 400, { error: 'Database limit reached: You can create a maximum of 2 databases per account. Please terminate an existing database before creating a new one.', code: 'DATABASE_LIMIT_EXCEEDED', limit: 2, currentCount });
+    const idempotencyKey = req.get('idempotency-key') || undefined;
+    if (planId === 'free') {
+      try {
+        const result = await this.sharedHosting.provisionFree({ ownerId: user._id.toString(), ownerEmail: user.email, idempotencyKey });
+        if (!result.database) return this.status(res, 202, { error: 'The shared database was provisioned, but its dashboard record is still synchronizing. Refresh shortly.', code: 'DASHBOARD_RECORD_SYNC_PENDING' });
+        await createNotification({ userId: user._id.toString(), type: 'PROVISIONING_COMPLETE', title: 'Free shared database active', body: `Your free shared database "${result.database.name}" is ready to use.`, link: `/database/${result.database.id}` });
+        return { success: true, instance: { id: result.database.id, name: result.database.name, planId: 'free', planName: 'Free Shared', status: result.database.status, host: result.database.host, port: result.database.port, databaseName: result.database.databaseName, username: result.credentials?.username, password: result.credentials?.password, hourlyRatePaise: 0, backupEnabled: false, billingStartedAt: null } };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        if (message === 'FREE_TIER_ALREADY_ALLOCATED') return this.status(res, 409, { error: 'Your account already has a free shared database. Existing free databases remain available even when new capacity is full.', code: message });
+        if (message === 'SHARED_HOSTING_CAPACITY_EXHAUSTED') return this.status(res, 409, { error: 'No free shared database slots are currently available. Please try again later.', code: message });
+        return this.status(res, 502, { error: 'The shared hosting control plane could not confirm provisioning. No successful allocation was reported.', code: 'SHARED_PROVISIONING_FAILED' });
+      }
+    }
+    const normalizedName = name!.trim().toLowerCase();
+    const existing = await ManagedDatabase.findOne({ customerId: user._id, name: normalizedName, status: { $in: ['ACTIVE', 'RUNNING', 'SUSPENDED', 'STOPPED', 'PROVISIONING'] } });
+    if (existing) return this.status(res, 409, { error: `You already have an active database instance named "${name}". Please choose another name.` });
+    let appliedCouponCode: string | undefined;
+    let discount = 0;
+    if (couponCode?.trim()) {
+      const coupon = await validateCoupon({ code: couponCode, customerId: user._id, planId: plan.id });
+      if (!coupon.valid) return this.status(res, 400, { error: coupon.error || 'Invalid coupon code.' });
+      appliedCouponCode = coupon.code; discount = coupon.discountPercentage;
+    }
+    try {
+      const result = await this.provisioning.allocateAndProvision({ customerId: user._id, customerEmail: user.email, name: normalizedName, planId: plan.id, backupEnabled: Boolean(backupEnabled), couponCode: appliedCouponCode, couponDiscountPercentage: discount, idempotencyKey });
+      if (appliedCouponCode) await incrementCouponRedemption(appliedCouponCode);
+      const password = result.instance.encryptedControlPlaneCredential ? (() => { try { return decrypt(result.instance.encryptedControlPlaneCredential!); } catch { return result.masterPassword; } })() : result.masterPassword;
+      await createAuditLog({ actorId: user._id.toString(), actorRole: user.role, action: 'DATABASE_PROVISIONED', entityType: 'ManagedDatabase', entityId: result.instance._id.toString(), metadata: { planId: result.instance.planId, name: result.instance.name, backupEnabled: result.instance.backupEnabled, couponCode: appliedCouponCode } });
+      await createNotification({ userId: user._id.toString(), type: 'PROVISIONING_COMPLETE', title: 'Database Instance Active', body: `Your database "${result.instance.name}" is now active and running.`, link: `/database/${result.instance._id}` });
+      return { success: true, instance: { id: result.instance._id.toString(), name: result.instance.name, planId: result.instance.planId, planName: plan.name, status: result.instance.status, host: result.instance.host, port: result.instance.port, databaseName: result.instance.databaseName, username: result.instance.username || 'admin', password, hourlyRatePaise: result.instance.hourlyRatePaise, backupEnabled: result.instance.backupEnabled, billingStartedAt: result.instance.billingStartedAt } };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Instance provisioning encountered an infrastructure error. Please try again or contact support.';
+      const code = message.includes('No dedicated database hosting servers') ? 400 : message.includes('already in progress') || message.includes('already being fulfilled') ? 409 : 500;
+      return this.status(res, code, { error: message, contactEmail: 'support@liorandb.com' });
+    }
+  }
+
+  @Get(':id')
+  async get(@Req() req: Request, @Param('id') id: string, @Res({ passthrough: true }) res: Response) {
+    await connectToDatabase();
+    const instance = await ManagedDatabase.findOne({ _id: id, $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }] }).lean();
+    if (!instance) return this.status(res, 404, { error: 'Database instance not found.' });
+    const plan = PLANS[instance.planId] || { name: instance.planId, hourlyRatePaise: instance.hourlyRatePaise || 100 };
+    const calc = calculateInstanceUsage(instance as any, getCurrentMonthPeriod());
+    return { instance: { id: instance._id.toString(), name: instance.name, planId: instance.planId, planName: plan.name, hourlyRatePaise: instance.hourlyRatePaise || plan.hourlyRatePaise || 100, hourlyRateFormatted: `${formatPaiseToInr(instance.hourlyRatePaise || plan.hourlyRatePaise || 100)}/hr`, status: instance.status, host: instance.host, port: instance.port, databaseName: instance.planId === 'free' || instance.type === 'shared' ? getSharedRecordLogicalDatabaseName(instance) : instance.databaseName, username: instance.username, backupEnabled: Boolean(instance.backupEnabled), billingStartedAt: instance.billingStartedAt ? new Date(instance.billingStartedAt).toISOString() : null, currentEstimatedUsagePaise: calc.totalPaise, currentEstimatedHours: calc.billableHours, couponCode: instance.couponCode, couponDiscountPercentage: instance.couponDiscountPercentage, databaseUsers: (instance.databaseUsers || []).map((u) => ({ username: u.username, createdAt: u.createdAt })), createdAt: instance.createdAt ? new Date(instance.createdAt).toISOString() : new Date().toISOString() } };
+  }
+
+  @Delete(':id')
+  async terminate(@Req() req: Request, @Param('id') id: string, @Body() body: { confirmName?: string; reason?: string }, @Res({ passthrough: true }) res: Response) {
+    await connectToDatabase();
+    const instance = await ManagedDatabase.findOne({ _id: id, $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }] });
+    if (!instance) return this.status(res, 404, { error: 'Database instance not found.' });
+    if (instance.status === 'TERMINATED') return this.status(res, 400, { error: 'This instance is already terminated.' });
+    if (body?.confirmName !== instance.name) return this.status(res, 400, { error: `Confirmation name does not match. Please enter "${instance.name}" to confirm termination.` });
+    const now = new Date();
+    const result = await this.provisioning.terminateDeployment(instance._id.toString());
+    if (!result.success) return this.status(res, 500, { error: result.error || 'Failed to safely clean and terminate database instance.' });
+    instance.status = 'TERMINATED'; instance.billingStoppedAt = now; if (instance.backupEnabled) instance.backupStoppedAt = now; await instance.save();
+    await BillingInterval.findOneAndUpdate({ instanceId: instance._id, endedAt: null }, { endedAt: now });
+    await createAuditLog({ actorId: req.authUser!.userId, actorRole: req.authUser!.role, action: 'DATABASE_TERMINATED', entityType: 'ManagedDatabase', entityId: id, metadata: { instanceName: instance.name, reason: body?.reason || 'Customer requested termination', billingStoppedAt: now } });
+    await createNotification({ userId: req.authUser!.userId, type: 'SERVICE_DELETED', title: 'Database Instance Terminated', body: `Your database instance "${instance.name}" has been terminated and its billing has been halted.`, link: '/database' });
+    return { success: true, message: `Database instance "${instance.name}" has been terminated. Usage billing stopped.` };
+  }
+
+  @Post(':id/retry-provisioning')
+  async retry(@Req() req: Request, @Param('id') id: string, @Res({ passthrough: true }) res: Response) {
+    await connectToDatabase(); const instance = await ManagedDatabase.findById(id); if (!instance) return this.status(res, 404, { error: 'Instance not found.' });
+    if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized.' });
+    const user = await User.findById(req.authUser!.userId); instance.status = 'PROVISIONING'; await instance.save(); const provisioned = await this.provisioning.provision(instance, user?.email); return { success: true, instanceId: provisioned._id.toString(), status: provisioned.status, host: provisioned.host, port: provisioned.port };
+  }
+
+  @Post(':id/credentials')
+  async credentials(@Req() req: Request, @Param('id') id: string, @Res({ passthrough: true }) res: Response) {
+    await connectToDatabase(); const inst = await ManagedDatabase.findById(id); if (!inst) return this.status(res, 404, { error: 'Instance not found' });
+    if (req.authUser!.role !== 'admin' && inst.customerId.toString() !== req.authUser!.userId && inst.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' });
+    const databaseName = inst.planId === 'free' || inst.type === 'shared' ? getSharedRecordLogicalDatabaseName(inst) : inst.databaseName;
+    let uri = ''; if (inst.encryptedConnectionUri) { try { uri = decrypt(inst.encryptedConnectionUri); const parsed = parseLioranDBConnectionUri(uri); if (parsed.username && parsed.password !== undefined) uri = buildLioranDBConnectionUri({ scheme: parsed.scheme, username: parsed.username, password: parsed.password, host: inst.host || parsed.host, port: inst.port || parsed.port, database: databaseName, tls: parsed.tls, transport: parsed.transport, allowHttpFallback: parsed.allowHttpFallback, appName: parsed.appName, authSource: parsed.authSource }); } catch { uri = ''; } }
+    if (!uri) uri = buildLioranDBConnectionUri({ username: inst.username || 'admin', password: '••••••••', host: inst.host || '127.0.0.1', port: inst.port || 27018, database: databaseName, scheme: inst.port === 443 || inst.port === 8443 ? 'liorandb+https' : 'liorandb', tls: inst.port === 443 || inst.port === 8443, transport: 'auto', allowHttpFallback: true });
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate'); res.setHeader('Pragma', 'no-cache'); res.setHeader('Expires', '0');
+    await createAuditLog({ actorId: req.authUser!.userId, actorRole: req.authUser!.role, action: 'CREDENTIALS_REVEALED', entityType: 'ManagedDatabase', entityId: id });
+    return { success: true, connectionUri: uri, host: inst.host, port: inst.port, grpcUrl: inst.grpcUrl, grpcPort: inst.grpcPort, databaseName, username: inst.username, serverVersion: inst.serverVersion };
+  }
+
+  @Get(':id/users')
+  async users(@Req() req: Request, @Param('id') id: string, @Res({ passthrough: true }) res: Response) {
+    await connectToDatabase(); const instance = await ManagedDatabase.findById(id); if (!instance) return this.status(res, 404, { error: 'Instance not found' }); if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' });
+    const users = (instance.databaseUsers || []).map((u) => ({ username: u.username, role: u.role || 'readWrite', status: u.status || 'ACTIVE', password: u.encryptedPassword ? (() => { try { return decrypt(u.encryptedPassword!); } catch { return undefined; } })() : undefined, createdAt: u.createdAt || instance.createdAt })); const visible = instance.planId === 'free' ? users.filter((u) => u.username.toLowerCase() === (instance.username || '').toLowerCase()).slice(0, 1) : users; return { success: true, users: visible, maxUsers: instance.planId === 'free' ? 1 : 5, currentCount: visible.length };
+  }
+
+  @Post(':id/users')
+  async createUser(@Req() req: Request, @Param('id') id: string, @Body() body: { username?: string; role?: string }, @Res({ passthrough: true }) res: Response) {
+    const username = (body?.username || '').trim(); if (!/^[a-zA-Z0-9_-]{3,32}$/.test(username)) return this.status(res, 400, { error: 'Username must be 3-32 alphanumeric characters, dashes, or underscores.' });
+    await connectToDatabase(); const instance = await ManagedDatabase.findById(id); if (!instance) return this.status(res, 404, { error: 'Instance not found' }); if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' }); if (instance.status === 'TERMINATED' || instance.status === 'DELETED') return this.status(res, 400, { error: 'Cannot add users to a terminated instance.' }); if (instance.planId === 'free') return this.status(res, 400, { error: 'Free Shared databases use one database user. Change its password instead.' }); if ((instance.databaseUsers || []).length >= 5) return this.status(res, 400, { error: 'Maximum limit of 5 database users reached for this instance. Delete an existing user before creating a new one.' }); if ((instance.databaseUsers || []).some((u) => u.username.toLowerCase() === username.toLowerCase())) return this.status(res, 409, { error: `Database user "${username}" already exists.` });
+    const result = await (await import('../../integrations/liorandb-admin/client')).LioranDBAdminClient.forInstanceAsync(instance); const created = await result.createUser({ username, role: body.role || 'read_write' }); if (!instance.databaseUsers) instance.databaseUsers = []; instance.databaseUsers.push({ username, role: created.role || 'read_write', status: 'ACTIVE', encryptedPassword: created.generatedPassword ? encrypt(created.generatedPassword) : undefined, createdAt: new Date() }); await instance.save(); await createAuditLog({ userId: req.authUser!.userId, action: 'DATABASE_USER_CREATED', entityType: 'INSTANCE', entityId: id, metadata: { username } }); return { success: true, username: created.username, generatedPassword: created.generatedPassword, password: created.generatedPassword, message: 'Database user created successfully.' };
+  }
+
+  @Delete(':id/users/:username')
+  async deleteUser(@Req() req: Request, @Param('id') id: string, @Param('username') username: string, @Res({ passthrough: true }) res: Response) { return this.userMutation(req, res, id, decodeURIComponent(username), 'delete'); }
+
+  @Post(':id/users/:username')
+  async resetUser(@Req() req: Request, @Param('id') id: string, @Param('username') username: string, @Res({ passthrough: true }) res: Response) {
+    const decoded = decodeURIComponent(username); await connectToDatabase(); const instance = await ManagedDatabase.findById(id); if (!instance) return this.status(res, 404, { error: 'Instance not found' }); if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' }); const master = instance.username?.toLowerCase() === decoded.toLowerCase(); let password = ''; if (master && (instance.planId === 'free' || instance.type === 'shared')) { const tenantId = instance.sharedTenantId || instance.providerDeploymentId; if (!tenantId) return this.status(res, 409, { error: 'Shared tenant identity is missing; refusing to rotate server root credentials.' }); const rotated = req.authUser!.role === 'admin' ? await this.sharedHosting.adminAction(req.authUser!.userId, tenantId, 'rotate') : await this.sharedHosting.rotateCredentials(req.authUser!.userId, tenantId); const credentials = 'credentials' in rotated ? rotated.credentials : undefined; if (!credentials) return this.status(res, 502, { error: 'Shared control plane did not return tenant credentials.' }); return { success: true, username: credentials.username, generatedPassword: credentials.password, password: credentials.password, message: 'Tenant credentials rotated without changing the shared server root credentials.' }; } const client = await (await import('../../integrations/liorandb-admin/client')).LioranDBAdminClient.forInstanceAsync(instance); const result = master ? await client.rotateRootCredential() : await client.resetUserPassword(decoded); password = master ? result.newGeneratedPassword : result.newGeneratedPassword; const user = instance.databaseUsers?.find((u) => u.username.toLowerCase() === decoded.toLowerCase()); if (user) { user.encryptedPassword = encrypt(password); user.updatedAt = new Date(); } if (master) { instance.encryptedControlPlaneCredential = encrypt(password); instance.rootRotatedAt = new Date(); instance.lastCredentialRotationAt = new Date(); } await instance.save(); await createAuditLog({ userId: req.authUser!.userId, action: 'DATABASE_USER_PASSWORD_RESET', entityType: 'INSTANCE', entityId: id, metadata: { username: decoded } }); return { success: true, username: decoded, generatedPassword: password, password, message: 'Password reset successfully.' };
+  }
+
+  @Post(':id/studio-handoff')
+  async studioHandoff(@Req() req: Request, @Param('id') id: string, @Res({ passthrough: true }) res: Response) {
+    await connectToDatabase(); const instance = await ManagedDatabase.findOne({ _id: id, $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }] }).lean(); if (!instance) return this.status(res, 404, { error: 'Database instance not found.' }); if (!['ACTIVE', 'RUNNING'].includes(instance.status)) return this.status(res, 409, { error: 'Studio is available only for an active database.' }); if (!instance.encryptedConnectionUri) return this.status(res, 409, { error: 'The database connection is not ready.' }); const databaseName = instance.planId === 'free' || instance.type === 'shared' ? getSharedRecordLogicalDatabaseName(instance) : instance.databaseName; const uri = decrypt(instance.encryptedConnectionUri); const studioUri = buildStudioConnectionUri({ allocatedUri: uri, databaseName, authenticationHost: instance.host || '', authenticationPort: instance.port || 0 }); const url = new URL('https://studio.liorandb.com/'); url.searchParams.set('uri', studioUri); url.searchParams.set('databaseName', databaseName); res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer'); return { url: url.toString() };
+  }
+
+  private async userMutation(req: Request, res: Response, id: string, username: string, action: 'delete') {
+    await connectToDatabase(); const instance = await ManagedDatabase.findById(id); if (!instance) return this.status(res, 404, { error: 'Instance not found' }); if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' }); if (instance.planId === 'free' || instance.type === 'shared') return this.status(res, 400, { error: 'The user on a Free Shared database cannot be deleted.' }); if (instance.username?.toLowerCase() === username.toLowerCase()) return this.status(res, 400, { error: 'Cannot delete the master database administrator user.' }); const client = await (await import('../../integrations/liorandb-admin/client')).LioranDBAdminClient.forInstanceAsync(instance); await client.deleteUser(username); instance.databaseUsers = (instance.databaseUsers || []).filter((u) => u.username.toLowerCase() !== username.toLowerCase()); await instance.save(); await createAuditLog({ userId: req.authUser!.userId, action: 'DATABASE_USER_DELETED', entityType: 'INSTANCE', entityId: id, metadata: { username } }); return { success: true, message: `User ${username} deleted successfully` };
+  }
+
+  private status<T>(res: Response, code: number, body: T) { res.status(code); return body; }
+}
+

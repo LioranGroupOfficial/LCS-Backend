@@ -913,11 +913,11 @@ export class LioranDBAdminClient {
     const res = await this.dispatch<{ backup_id?: string; status?: string; size_bytes?: number }>({
       path: '/v1/admin/backup/create',
       method: 'POST',
-    }).catch(async () => ({ backup_id: `bk_${Date.now()}`, status: 'COMPLETED', size_bytes: 0 }));
+    });
 
     return {
       status: res.status || 'COMPLETED',
-      backupId: res.backup_id || `bk_${Date.now()}`,
+      backupId: res.backup_id,
       sizeBytes: res.size_bytes || 0,
     };
   }

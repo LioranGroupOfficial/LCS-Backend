@@ -14,7 +14,7 @@ Inventory:
 - 20 application models, backed by a custom Mongoose-shaped adapter over `@liorandb/driver` rather than the Mongoose package claimed by older docs.
 - 63 backend library files, 45 relevant UI/component files, 4 operational scripts and 3 docs inspected.
 - 28 server-rendered pages/layouts/components directly import the database or backend services. The customer dashboard widget subtree adds more server-side query work through imported async widgets.
-- The Nest target is an untouched starter: `AppModule`, `AppController`, `AppService`, `main.ts`, starter specs and the default Nest package set. No migration modules, persistence adapter, guards, queues or integrations exist yet.
+- The Nest target began as a starter, but now contains the database/configuration foundation, authentication foundation, control-plane integration, provisioning services and the scoped provisioning/admin controllers described below. The Next dashboard remains the live rollback boundary.
 
 This is a behavior-preserving extraction. The Next dashboard must remain the system of record for UI delivery until the replacement controllers pass contract and cutover checks.
 
@@ -36,7 +36,7 @@ Completed in `C:\Users\Omen\Downloads\projects\lcs-backend`:
 
 Pending before behavior cutover:
 
-- Port the remaining exported HTTP methods into Nest controllers and preserve every request/response/status/header/cookie contract in the route parity matrix below; the auth/account-verification/customer subset is implemented in this phase.
+- Port the remaining exported HTTP methods into Nest controllers and preserve every request/response/status/header/cookie contract in the route parity matrix below; auth/account-verification/customer and the scoped provisioning/admin subset are implemented, while other route families remain pending.
 - Add global exception/validation mapping, shared/distributed rate limiting, payment/webhook idempotency, and route-level no-store behavior where credentials are returned.
 - Add production control-plane reconciliation/observability and confirm the actual number of ingress proxy hops before deployment.
 - Wire jobs to an external scheduler or durable job runner; do not run monthly billing from Nest startup.
@@ -53,6 +53,22 @@ Authentication phase completed in this change:
 - `CsrfInterceptor` protects cookie-authenticated state-changing requests with an explicit Origin/Referer allowlist (`APP_URL`, `app.liorandb.com`, `studio.liorandb.com`) and supports a `liorandb_csrf`/`x-csrf-token` double-submit token. `GET /api/auth/me` issues the non-HttpOnly CSRF cookie without changing the session cookie format.
 - Existing auth rate-limit windows and messages are retained, but storage remains process-local. A shared limiter is still required before running multiple production replicas.
 
+Provisioning and control-plane phase completed in this change:
+
+- `src/modules/hosting/`: allocation reservations, capacity normalization, fencing tokens, CAS allocation revisions, release/finalization and reconciliation wrappers. The existing `cx01`/`cx02`-compatible node records and allocation fields are used as-is; no collection reset or data migration was run.
+- `src/modules/provisioning/`: real provisioning orchestration, cleanup/reset, suspension/resume, credential rotation and termination. The authoritative Rust client remains the only source for readiness and infrastructure state. The explicit mock provider remains unavailable in production validation and is not registered as a production default.
+- `src/modules/shared-hosting/`: shared/free tenant ownership checks, one-free-tenant-per-owner enforcement, quota/usage, credential rotation, consistency and admin actions. Customer free-tier routes omit connection secrets from read responses and mark usage responses no-store.
+- `src/modules/control-plane/`: injectable Rust client factory plus `/api/system/database/reconnect`; outbound headers, endpoint normalization, token precedence, bounded timeouts and safe retry rules remain in `src/integrations/liorandb-admin/*`.
+- `src/modules/instances/`: customer instance creation/list/detail/termination, retry, credentials, Studio handoff and database-user operations. `src/modules/admin/` covers database, instance, hosting-node and shared-tenant admin route families with server-side role guards and audit calls.
+- The target control-plane client no longer turns a failed backup request into a fabricated `COMPLETED` response. Destructive/non-idempotent operations remain non-retried unless an idempotency key is explicitly supplied by the existing client policy.
+
+Provisioning compatibility limitations still requiring pre-cutover hardening:
+
+- The scoped controllers compile and preserve the primary route paths, but their response/error fixtures, admin hosting CAS update behavior, per-route rate limits, no-store headers and exact exception mapping still require contract verification against the Next handlers.
+- Admin hosting create/update and cleanup/purge need the remaining source-level validation and state-lock details (endpoint parsing, live handshake persistence, occupied-node checks, quarantine transitions and cleanup record reconciliation) fully aligned before destructive routes are exposed through the cutover proxy.
+- Free-tier creation intentionally delegates to the existing source-compatible `provisionFreeSharedTenant` signature. Optional admin `database_name`/quota request fields are schema-validated but are not yet passed into that function; do not advertise those options as effective until a dedicated parity change is reviewed.
+- Reconciliation is injectable and callable from the admin list path for compatibility, but production scheduling must move to a durable single-execution job before removing the Next implementation.
+
 ## Scope and source-of-truth rules
 
 The running implementation is the source of truth. `docs/API.md`, `docs/ARCHITECTURE.md`, `docs/OPERATIONS_RUNBOOK.md` and portions of `README.md` describe an older application shape and must not be used as an endpoint inventory without checking the route files.
@@ -63,7 +79,7 @@ No environment values were copied into this document. Only environment variable 
 
 | Target file | State | Migration implication |
 |---|---|---|
-| `src/app.module.ts` | Configured module graph with database, common, auth, billing, notifications, policies, jobs, account-verification, customers and health modules | Broader route controllers and validation DTOs remain pending. |
+| `src/app.module.ts` | Configured graph now includes database/common/auth/billing/notifications/policies/jobs/account-verification/customers/health plus control-plane, instances and admin modules | Remaining route families and exact contract mapping remain pending. |
 | `src/app.controller.ts`, `src/app.service.ts` | Default `GET /` Hello World | Preserve or replace with health/readiness behavior during bootstrap; do not use it as a business endpoint. |
 | `src/main.ts` | Structured logger, shutdown hooks, CORS, one-hop trust-proxy setting and configured listen address | Confirm ingress topology before production cookie-domain configuration. |
 | `src/app.controller.spec.ts`, `test/app.e2e-spec.ts` | Starter tests | Not run. Replace/add contract tests only after migration implementation. |
@@ -83,10 +99,12 @@ The target paths below are the migration destinations. Paths marked as completed
 | `users` | `src/modules/users/*`, `src/modules/customers/*` | **Completed in scoped customer paths:** profile, password, account deletion and legal acceptance. Broader user/admin controllers remain pending. |
 | `billing` | `src/modules/billing/*` | **Completed foundation:** usage calculation, estimates, invoice generation, coupon logic and wallet; controller/payment parity remains pending. |
 | `payments` | `src/modules/payments/*`, `src/integrations/razorpay.ts` | Account-verification order/signature/reconciliation foundation is **completed**; invoice payment/webhook controllers remain pending. |
-| `instances` | `src/modules/instances/*` | Customer instance CRUD, credentials, database users, termination and retry. |
-| `admin-databases` | `src/modules/admin-databases/*` | Admin database inspection and destructive lifecycle actions. |
-| `hosting` | `src/modules/hosting/*` | Hosting nodes, allocation reservations, reconciliation, cleanup and purge. |
-| `shared-hosting` | `src/modules/shared-hosting/*` | Free-tier/shared tenant control-plane orchestration and consistency checks. |
+| `instances` | `src/modules/instances/*` | **Scoped controllers/services present:** customer instance CRUD, credentials, database users, Studio handoff, termination and retry. Contract hardening remains. |
+| `admin-databases` | `src/modules/admin/*` | **Scoped controller present:** admin database inspection and Rust-backed lifecycle/user actions. Exact response/error parity remains. |
+| `hosting` | `src/modules/hosting/*`, `src/modules/admin/admin-hosting.controller.ts` | **Services and scoped admin controller present:** node inventory, allocation reservations, reconciliation, cleanup and purge. Destructive parity hardening remains. |
+| `shared-hosting` | `src/modules/shared-hosting/*`, `src/modules/admin/admin-shared-hosting.controller.ts` | **Services and scoped controllers present:** free/shared tenant orchestration, usage, credentials, quota and consistency checks. |
+| `provisioning` | `src/modules/provisioning/*` | **Completed service migration:** real provider orchestration, readiness gating, encrypted credentials and cleanup semantics. |
+| `control-plane` | `src/modules/control-plane/*`, `src/integrations/liorandb-admin/*` | **Completed integration foundation:** injectable client factory, endpoint/token resolution, bounded HTTP and Rust response/error types. |
 | `support` | `src/modules/support/*` | Tickets, messages, staff status changes and notifications/email. |
 | `policies` | `src/modules/policies/*` | **Completed foundation:** policy service/provider; controller and controlled seed execution remain pending. |
 | `notifications` | `src/modules/notifications/*` | **Completed foundation:** notification service/provider; controller remains pending. |
@@ -301,12 +319,12 @@ Persistence details to preserve: TTL indexes on OTP/password reset/studio handof
 
 | Source path(s) | Proposed target path | Disposition/dependencies |
 |---|---|---|
-| `src/lib/providers/provisioning.ts` | `src/modules/instances/provisioning.service.ts` | Port real/mock provider interface, allocation, reset, credential encryption, billing timestamps and cleanup. |
-| `src/lib/providers/reconciliation.ts` | `src/jobs/hosting-reconciliation.job.ts` | Port stale-node/instance reconciliation; make invocation explicit rather than page-render driven. |
-| `src/lib/providers/telemetry.ts` | `src/integrations/liorandb-admin/telemetry.ts` | Preserve provider interface and mock behavior. |
+| `src/lib/providers/provisioning.ts` | `src/modules/provisioning/provisioning.service.ts` | **Copied and wrapped:** real/mock provider interface, allocation, reset, credential encryption, billing timestamps and cleanup. Mock success is not selected in production. |
+| `src/lib/providers/reconciliation.ts` | `src/modules/hosting/reconciliation.service.ts` | **Copied and wrapped:** stale-node/instance reconciliation; scheduler/durable single execution remains pending. |
+| `src/lib/providers/telemetry.ts` | Not migrated as a production provider | Source implementation is mock-data oriented. It is intentionally not used to report production infrastructure success; a real Rust telemetry contract must be defined before migration. |
 | `src/lib/hosting/allocation.ts` | `src/modules/hosting/allocation.service.ts` | Preserve reservation lease, fencing token, capacity, reconciliation and release semantics. |
 | `src/lib/services/shared-hosting.service.ts` | `src/modules/shared-hosting/shared-hosting.service.ts` | Port owner/tenant mapping, provisioning, credentials, usage, quota and consistency logic. |
-| `src/lib/liorandb-admin/client.ts` | `src/integrations/liorandb-admin/admin-client.ts` | Port all HTTP paths, bearer/gateway headers, timeouts/retries, typed response parsing and fail-closed cleanup. |
+| `src/lib/liorandb-admin/client.ts` | `src/integrations/liorandb-admin/client.ts` | **Copied and reused:** all HTTP paths, bearer/gateway headers, request IDs/idempotency keys, timeouts/retries, typed response parsing and fail-closed cleanup. Backup fallback fabrication was removed. |
 | `src/lib/liorandb-admin/errors.ts` | `src/integrations/liorandb-admin/errors.ts` | Preserve error class codes, safe messages, request IDs and status mapping. |
 | `src/lib/liorandb-admin/types.ts`, `tenant-types.ts` | `src/integrations/liorandb-admin/types.ts`, `tenant-types.ts` | Port Rust response contracts and Zod parsing; do not trust unvalidated control-plane payloads. |
 | `src/lib/liorandb-admin/shared-hosting.ts` | `src/integrations/liorandb-admin/shared-hosting.ts` | Preserve namespace mapping and safe tenant status/usage parsing. |
@@ -420,6 +438,19 @@ Target config validates production requirements at startup, especially `AUTH_SEC
 9. **Switch the Next UI boundary.** Keep the same `/api` paths through a reverse proxy or Next rewrites. Replace direct RSC database reads with Nest-backed calls only after controller parity; fix the known stale UI URLs through an explicit compatibility decision.
 10. **Dual-run and cut over.** Shadow read-only calls, compare normalized responses/statuses/headers, then switch one route family at a time. Keep the Next handlers operational as rollback until payment, provisioning, deletion, cleanup and Studio flows are proven.
 11. **Retire only after evidence.** Remove Next-side backend code only after traffic logs show no calls, scheduled jobs are moved, webhooks have one consumer, and rollback snapshots/operational runbooks are current.
+
+## Provisioning wave implementation order and blockers
+
+1. Keep the Next dashboard serving traffic and preserve the existing MongoDB/LioranDB records.
+2. Use `src/integrations/liorandb-admin/client.ts` as the sole Rust boundary; preserve endpoint normalization, bearer/gateway headers, request IDs, idempotency headers, bounded timeouts and the existing error classes.
+3. Reuse the copied allocation services before provisioning: reconcile reservations, acquire a fencing token, reserve capacity with allocation revision CAS, provision only after authoritative clean/readiness checks, then finalize or release the reservation.
+4. Create/synchronize `ManagedDatabase` records only from authoritative Rust responses. `ACTIVE`/`RUNNING` is not assigned from a local optimistic success path.
+5. Keep one-free-tenant-per-owner and the existing customer database limit. Scope tenant reads, usage and credential rotation by the persisted owner mapping.
+6. Protect every admin controller with `SessionAuthGuard` and `RolesGuard`, audit destructive actions, and refuse occupied-node deletion or unsafe shared-pool whole-node reset.
+7. Complete contract fixtures and exception mapping for all scoped routes, then add durable single-execution scheduling for reconciliation and genuinely asynchronous cloud work.
+8. Shadow compare Next and Nest responses, headers and statuses; switch route families through the existing `/api` boundary only after provisioning, cleanup, reset, termination, credential rotation and Studio handoff pass non-production compatibility review.
+
+Remaining high-risk blockers are exact admin hosting state-lock parity, durable job/idempotency storage across replicas, route-level rate-limit parity, safe exception mapping/no-store coverage, and a real telemetry contract. The source `telemetry.ts` mock provider is intentionally not used to create production success responses.
 
 ## Validation performed / permitted validation
 
