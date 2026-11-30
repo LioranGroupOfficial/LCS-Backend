@@ -36,11 +36,22 @@ Completed in `C:\Users\Omen\Downloads\projects\lcs-backend`:
 
 Pending before behavior cutover:
 
-- Port the 96 exported HTTP methods into Nest controllers and preserve every request/response/status/header/cookie contract in the route parity matrix below.
+- Port the remaining exported HTTP methods into Nest controllers and preserve every request/response/status/header/cookie contract in the route parity matrix below; the auth/account-verification/customer subset is implemented in this phase.
 - Add global exception/validation mapping, shared/distributed rate limiting, payment/webhook idempotency, and route-level no-store behavior where credentials are returned.
 - Add production control-plane reconciliation/observability and confirm the actual number of ingress proxy hops before deployment.
 - Wire jobs to an external scheduler or durable job runner; do not run monthly billing from Nest startup.
 - Run compatibility/contract tests in a non-production environment in a later phase. Tests remain intentionally unrun in this phase.
+
+Authentication phase completed in this change:
+
+- `AuthController` covers `GET /api/auth/me` and the seven existing auth POST contracts: signup, login, logout, email verification, OTP resend, forgot password and reset password.
+- `AccountVerificationController` covers create-order, confirm and status under the existing `/api/account-verification` paths, including the existing INR 3,000 Razorpay amount, payment reconciliation, session refresh, audit and notification side effects. The backend returns only `RAZORPAY_KEY_ID`; it does not read `NEXT_PUBLIC_RAZORPAY_KEY_ID`.
+- `CustomerAccountController` and `CustomerLegalController` cover profile, password, delete and legal acceptance paths with the existing guards and response shapes.
+- `SessionAuthGuard` validates the iron-session cookie and rehydrates the user from the database on every protected request. Roles, active state, email verification and account verification are therefore not trusted from client-provided or stale session fields. `VerifiedEmailGuard`, `AccountVerifiedGuard`, `RolesGuard`, `@Roles()` and `@CurrentUser()` provide reusable server-side authorization primitives.
+- `AuthExceptionFilter` preserves the application error envelope, including `ACCOUNT_VERIFICATION_REQUIRED` with `redirectTo`, while mapping authentication/authorization failures to safe status responses.
+- Session compatibility remains `liorandb_session`, iron-session encrypted payload, `AUTH_SECRET`, seven-day max age, `HttpOnly`, production `Secure`, `SameSite=Lax` and `/` path. `SESSION_COOKIE_DOMAIN` is optional and accepted only as `.liorandb.com`; it is applied only in production when explicitly configured. Until the real cross-subdomain deployment topology is confirmed, the safe default is a host-only cookie.
+- `CsrfInterceptor` protects cookie-authenticated state-changing requests with an explicit Origin/Referer allowlist (`APP_URL`, `app.liorandb.com`, `studio.liorandb.com`) and supports a `liorandb_csrf`/`x-csrf-token` double-submit token. `GET /api/auth/me` issues the non-HttpOnly CSRF cookie without changing the session cookie format.
+- Existing auth rate-limit windows and messages are retained, but storage remains process-local. A shared limiter is still required before running multiple production replicas.
 
 ## Scope and source-of-truth rules
 
@@ -52,9 +63,9 @@ No environment values were copied into this document. Only environment variable 
 
 | Target file | State | Migration implication |
 |---|---|---|
-| `src/app.module.ts` | Configured module graph with database, common, auth, billing, notifications, policies, jobs and health modules | Route controllers and exception/validation filters remain pending. |
+| `src/app.module.ts` | Configured module graph with database, common, auth, billing, notifications, policies, jobs, account-verification, customers and health modules | Broader route controllers and validation DTOs remain pending. |
 | `src/app.controller.ts`, `src/app.service.ts` | Default `GET /` Hello World | Preserve or replace with health/readiness behavior during bootstrap; do not use it as a business endpoint. |
-| `src/main.ts` | Structured logger, shutdown hooks, CORS, one-hop trust-proxy setting and configured listen address | Confirm ingress topology and add route parity controllers before cutover. |
+| `src/main.ts` | Structured logger, shutdown hooks, CORS, one-hop trust-proxy setting and configured listen address | Confirm ingress topology before production cookie-domain configuration. |
 | `src/app.controller.spec.ts`, `test/app.e2e-spec.ts` | Starter tests | Not run. Replace/add contract tests only after migration implementation. |
 | `package.json` | Nest 11 plus LioranDB driver, Argon2, iron-session, jose, Nodemailer, Razorpay and Zod-compatible runtime dependencies | Dependencies were installed with pnpm; no source UI dependencies were copied wholesale. |
 | `.env.local` | Present, not read for values | Reconcile key names through deployment configuration; never copy values into source control. |
@@ -68,10 +79,10 @@ The target paths below are the migration destinations. Paths marked as completed
 |---|---|---|
 | `config` | `src/config/*` | **Completed foundation:** env parsing and fail-closed production validation. |
 | `database` | `src/database/*` | **Completed foundation:** LioranDB client singleton, adapter, ObjectId compatibility, model schemas and declared indexes. Transactions remain driver-capability dependent. |
-| `auth` | `src/modules/auth/*` | **Completed foundation:** session, password and authorization providers. Signup/login/logout, OTP and reset controllers remain pending. |
-| `users` | `src/modules/users/*` | Profile, account deletion, role/access data. |
+| `auth` | `src/modules/auth/*`, `src/common/guards/*`, `src/common/decorators/*`, `src/common/filters/*`, `src/common/interceptors/*` | **Completed for this phase:** session, password, signup/login/logout, OTP, reset, `/me`, guards, roles, error filter and CSRF interceptor. Distributed rate limiting remains pending. |
+| `users` | `src/modules/users/*`, `src/modules/customers/*` | **Completed in scoped customer paths:** profile, password, account deletion and legal acceptance. Broader user/admin controllers remain pending. |
 | `billing` | `src/modules/billing/*` | **Completed foundation:** usage calculation, estimates, invoice generation, coupon logic and wallet; controller/payment parity remains pending. |
-| `payments` | `src/modules/payments/*` | Razorpay orders, signature verification, webhook, account-verification payment flow. |
+| `payments` | `src/modules/payments/*`, `src/integrations/razorpay.ts` | Account-verification order/signature/reconciliation foundation is **completed**; invoice payment/webhook controllers remain pending. |
 | `instances` | `src/modules/instances/*` | Customer instance CRUD, credentials, database users, termination and retry. |
 | `admin-databases` | `src/modules/admin-databases/*` | Admin database inspection and destructive lifecycle actions. |
 | `hosting` | `src/modules/hosting/*` | Hosting nodes, allocation reservations, reconciliation, cleanup and purge. |
@@ -98,6 +109,7 @@ Contract notation: `U` = `requireUserAPI`; `V` = verified email; `C` = account-v
 
 | Method | Path | Guard | Request contract | Success response | Explicit statuses | Target controller |
 |---|---|---|---|---|---|---|
+| GET | `/api/auth/me` | session optional | no body; issues CSRF cookie | `{authenticated:false}` or minimal `{authenticated:true,user:{userId,email,role,emailVerified,accountVerified}}`; no password/secrets | 200 | `AuthController.me` |
 | POST | `/api/auth/signup` | public; rate limit by forwarded IP | JSON `{email,password,confirmPassword}`; `SignupSchema` | `{success:true,userId}`; saves `liorandb_session` with unverified customer session | 200, 400, 429 | `AuthController.signup` |
 | POST | `/api/auth/login` | public; rate limit by forwarded IP | JSON `{email,password}`; `LoginSchema`; reads `user-agent` | `{success:true,user:{email,role,emailVerified}}`; saves session | 200, 400, 429; service errors include 401/403 | `AuthController.login` |
 | POST | `/api/auth/logout` | session optional | no body | `{success:true}`; destroys session | 200 | `AuthController.logout` |
@@ -366,7 +378,7 @@ Known client/route drift found during the audit: `DatabaseActions.tsx` and `Prov
 
 ### Runtime references found
 
-`MONGODB_URI`, `LIORANDB_URI`, `MONGODB_DATABASE` (migration prompt only), `LIORANDB_TRANSPORT`, `LIORANDB_ALLOW_HTTP_FALLBACK`, `LIORANDB_MOCK_DRIVER`, `LIORANDB_MEMORY_MODE`, `LIORANDB_MEMORY_STORE`, `LIORANDB_ALLOW_LOCALHOST`, `ALLOW_PRIVATE_CONTROL_PLANE`, `ALLOW_INSECURE_HTTP`, `LIORANDB_CONTROL_PLANE_URL`, `LIORANDB_CONTROL_PLANE_TOKEN`, `LIORANDB_CONTROL_PLANE_SECRET`, `LIORANDB_MANAGEMENT_GATEWAY_TOKEN`, dynamic `LIORANDB_<NODE_ID>_CONTROL_PLANE_TOKEN`, `LIORANDB_STUDIO_HANDOFF_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, `AUTH_SECRET`, `NODE_ENV`, `APP_URL`, `NEXT_PUBLIC_APP_URL`, `RAZORPAY_KEY_ID`, `NEXT_PUBLIC_RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL`, `CRON_SECRET`, `HOSTING_NODE_MAX_CAPACITY`, `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`.
+`MONGODB_URI`, `LIORANDB_URI`, `MONGODB_DATABASE` (migration prompt only), `LIORANDB_TRANSPORT`, `LIORANDB_ALLOW_HTTP_FALLBACK`, `LIORANDB_MOCK_DRIVER`, `LIORANDB_MEMORY_MODE`, `LIORANDB_MEMORY_STORE`, `LIORANDB_ALLOW_LOCALHOST`, `ALLOW_PRIVATE_CONTROL_PLANE`, `ALLOW_INSECURE_HTTP`, `LIORANDB_CONTROL_PLANE_URL`, `LIORANDB_CONTROL_PLANE_TOKEN`, `LIORANDB_CONTROL_PLANE_SECRET`, `LIORANDB_MANAGEMENT_GATEWAY_TOKEN`, dynamic `LIORANDB_<NODE_ID>_CONTROL_PLANE_TOKEN`, `LIORANDB_STUDIO_HANDOFF_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, `AUTH_SECRET`, `SESSION_COOKIE_DOMAIN` (target-only, explicit `.liorandb.com` opt-in), `NODE_ENV`, `APP_URL`, `NEXT_PUBLIC_APP_URL`, `RAZORPAY_KEY_ID`, `NEXT_PUBLIC_RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL`, `CRON_SECRET`, `HOSTING_NODE_MAX_CAPACITY`, `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`.
 
 ### Declared but not used by current runtime code
 

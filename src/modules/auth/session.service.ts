@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { getIronSession, type IronSession } from 'iron-session';
 import type { Request, Response } from 'express';
+import { randomBytes } from 'crypto';
 
 export interface SessionData {
   userId: string;
@@ -22,7 +23,17 @@ export const SESSION_OPTIONS = {
 };
 
 function getSessionOptions() {
-  return { ...SESSION_OPTIONS, password: process.env.AUTH_SECRET || '' };
+  const domain = process.env.NODE_ENV === 'production' && process.env.SESSION_COOKIE_DOMAIN === '.liorandb.com'
+    ? '.liorandb.com'
+    : undefined;
+  return {
+    ...SESSION_OPTIONS,
+    password: process.env.AUTH_SECRET || '',
+    cookieOptions: {
+      ...SESSION_OPTIONS.cookieOptions,
+      ...(domain ? { domain } : {}),
+    },
+  };
 }
 
 @Injectable()
@@ -52,6 +63,21 @@ export class SessionService {
   async clear(req: Request, res: Response): Promise<void> {
     const session = await this.getSession(req, res);
     session.destroy();
+  }
+
+  ensureCsrfToken(res: Response): string {
+    const token = randomBytes(32).toString('hex');
+    const domain = process.env.NODE_ENV === 'production' && process.env.SESSION_COOKIE_DOMAIN === '.liorandb.com'
+      ? '.liorandb.com'
+      : undefined;
+    res.cookie('liorandb_csrf', token, {
+      httpOnly: false,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+      ...(domain ? { domain } : {}),
+    });
+    return token;
   }
 }
 

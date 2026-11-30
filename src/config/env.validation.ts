@@ -33,6 +33,9 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   if (present(config.AUTH_SECRET) && config.AUTH_SECRET.trim().length < 32) {
     failures.push('AUTH_SECRET must contain at least 32 characters when configured');
   }
+  if (present(config.SESSION_COOKIE_DOMAIN) && config.SESSION_COOKIE_DOMAIN.trim() !== '.liorandb.com') {
+    failures.push('SESSION_COOKIE_DOMAIN may only be .liorandb.com when configured');
+  }
   if (present(config.CREDENTIAL_ENCRYPTION_KEY) && !isHex(config.CREDENTIAL_ENCRYPTION_KEY.trim(), 64)) {
     failures.push('CREDENTIAL_ENCRYPTION_KEY must be a 64-character hexadecimal key when configured');
   }

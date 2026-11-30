@@ -1,4 +1,5 @@
 import { MiddlewareConsumer, Module, RequestMethod } from '@nestjs/common';
+import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -14,6 +15,10 @@ import { BillingModule } from './modules/billing/billing.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { PoliciesModule } from './modules/policies/policies.module';
 import { JobsModule } from './jobs/jobs.module';
+import { AccountVerificationModule } from './modules/account-verification/account-verification.module';
+import { CustomersModule } from './modules/customers/customers.module';
+import { CsrfInterceptor } from './common/interceptors/csrf.interceptor';
+import { AuthExceptionFilter } from './common/filters/auth-exception.filter';
 
 @Module({
   imports: [
@@ -31,10 +36,16 @@ import { JobsModule } from './jobs/jobs.module';
     NotificationsModule,
     PoliciesModule,
     JobsModule,
+    AccountVerificationModule,
+    CustomersModule,
     HealthModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    { provide: APP_INTERCEPTOR, useClass: CsrfInterceptor },
+    { provide: APP_FILTER, useClass: AuthExceptionFilter },
+  ],
 })
 export class AppModule {
   configure(consumer: MiddlewareConsumer) {

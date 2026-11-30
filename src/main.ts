@@ -16,7 +16,7 @@ async function bootstrap() {
 
   const config = app.get(ConfigService);
   const appUrl = config.get<string>('appUrl');
-  const allowedOrigins = [appUrl, 'https://studio.liorandb.com'].filter(Boolean);
+  const allowedOrigins = [appUrl, 'https://app.liorandb.com', 'https://studio.liorandb.com'].filter(Boolean);
   app.enableCors({
     credentials: true,
     origin: (origin, callback) => {
