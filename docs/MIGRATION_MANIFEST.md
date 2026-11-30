@@ -18,51 +18,75 @@ Inventory:
 
 This is a behavior-preserving extraction. The Next dashboard must remain the system of record for UI delivery until the replacement controllers pass contract and cutover checks.
 
+## Phase implementation status (target repository)
+
+This phase established the NestJS foundation and migrated persistence/foundational code without changing the read-only source dashboard or touching production data.
+
+Completed in `C:\Users\Omen\Downloads\projects\lcs-backend`:
+
+- `src/database/`: the LioranDB connection lifecycle, bounded driver options, adapter, ObjectId/Types compatibility exports, index initialization and all 20 source models. Collection names, declared indexes, enum values, timestamps, defaults and serialization methods were carried over from the dashboard files.
+- `src/config/`: ConfigModule loading from `.env.local` then `.env`, fail-closed validation for production authentication/encryption/database/payment/SMTP configuration, and no generated replacement secrets.
+- `src/common/`: AES-256-GCM/SHA-256/token utilities, audit wrapper, request correlation IDs, redacted structured logging and dashboard security headers. The copied development encryption-key fallback was removed; `CREDENTIAL_ENCRYPTION_KEY` is now required when encryption is used and in production startup validation.
+- `src/modules/auth/`: Argon2 password provider, iron-session-compatible `liorandb_session` options, and Nest-safe authorization checks without Next redirects/imports.
+- `src/modules/billing/`: billing arithmetic, plans, coupons, wallet operations and injectable service facades; `src/modules/notifications/` and `src/modules/policies/` received equivalent providers.
+- `src/integrations/`: the copied email and LioranDB control-plane integrations, with Next aliases removed. `src/jobs/` contains the injectable monthly billing job wrapper but does not schedule or execute it during bootstrap.
+- `src/health/`: public `/health/live` and dependency-aware `/health/ready`; readiness returns a generic unavailable response and does not disclose URI, host or driver details.
+- `src/app.module.ts` and `src/main.ts`: module graph, graceful shutdown hooks, CORS, one-hop trusted-proxy setting (to be confirmed against deployment topology), global request ID/security middleware and structured logger registration.
+- `package.json`/`pnpm-lock.yaml`/`tsconfig.json`: required runtime dependencies, lockfile resolution and CommonJS/Node module resolution compatible with the copied adapter's dynamic imports.
+
+Pending before behavior cutover:
+
+- Port the 96 exported HTTP methods into Nest controllers and preserve every request/response/status/header/cookie contract in the route parity matrix below.
+- Add global exception/validation mapping, shared/distributed rate limiting, payment/webhook idempotency, and route-level no-store behavior where credentials are returned.
+- Add production control-plane reconciliation/observability and confirm the actual number of ingress proxy hops before deployment.
+- Wire jobs to an external scheduler or durable job runner; do not run monthly billing from Nest startup.
+- Run compatibility/contract tests in a non-production environment in a later phase. Tests remain intentionally unrun in this phase.
+
 ## Scope and source-of-truth rules
 
 The running implementation is the source of truth. `docs/API.md`, `docs/ARCHITECTURE.md`, `docs/OPERATIONS_RUNBOOK.md` and portions of `README.md` describe an older application shape and must not be used as an endpoint inventory without checking the route files.
 
-No environment values were copied into this document. Only environment variable key names are recorded. No source code, production data or target starter files were changed by the audit; this document is the requested target-repository artifact.
+No environment values were copied into this document. Only environment variable key names are recorded. The dashboard source remained read-only and no production data, migrations, seeds or resets were run. The target repository now contains the foundation implementation described above.
 
 ## Existing target state
 
 | Target file | State | Migration implication |
 |---|---|---|
-| `src/app.module.ts` | Default empty Nest module with `AppController`/`AppService` | Replace only after module boundaries below are agreed. |
+| `src/app.module.ts` | Configured module graph with database, common, auth, billing, notifications, policies, jobs and health modules | Route controllers and exception/validation filters remain pending. |
 | `src/app.controller.ts`, `src/app.service.ts` | Default `GET /` Hello World | Preserve or replace with health/readiness behavior during bootstrap; do not use it as a business endpoint. |
-| `src/main.ts` | `NestFactory.create`, listens on `PORT` or 3000 | Add cookie parser/session middleware, validation, exception mapping, CORS and security headers without changing route contracts. |
+| `src/main.ts` | Structured logger, shutdown hooks, CORS, one-hop trust-proxy setting and configured listen address | Confirm ingress topology and add route parity controllers before cutover. |
 | `src/app.controller.spec.ts`, `test/app.e2e-spec.ts` | Starter tests | Not run. Replace/add contract tests only after migration implementation. |
-| `package.json` | Nest 11, Express adapter, RxJS, TypeScript; no database, Razorpay, mail, crypto/session or LioranDB packages | Add dependencies in dependency waves, not as a single blind copy. |
+| `package.json` | Nest 11 plus LioranDB driver, Argon2, iron-session, jose, Nodemailer, Razorpay and Zod-compatible runtime dependencies | Dependencies were installed with pnpm; no source UI dependencies were copied wholesale. |
 | `.env.local` | Present, not read for values | Reconcile key names through deployment configuration; never copy values into source control. |
 | `docs/` | Did not exist before this audit | This manifest is the first target documentation file. |
 
 ## Proposed Nest module graph and target paths
 
-The target paths below are the migration destinations, not files already present.
+The target paths below are the migration destinations. Paths marked as completed are present in this phase; controller paths remain planned.
 
 | Nest module | Target path(s) | Source responsibilities |
 |---|---|---|
-| `config` | `src/config/*` | Env parsing, fail-closed production validation, URL/security policy. |
-| `database` | `src/database/*` | LioranDB client singleton, adapter/repositories, model schemas, indexes, transactions where supported. |
-| `auth` | `src/modules/auth/*` | Signup/login/logout, OTP, password reset, session cookie, password hashing and guards. |
+| `config` | `src/config/*` | **Completed foundation:** env parsing and fail-closed production validation. |
+| `database` | `src/database/*` | **Completed foundation:** LioranDB client singleton, adapter, ObjectId compatibility, model schemas and declared indexes. Transactions remain driver-capability dependent. |
+| `auth` | `src/modules/auth/*` | **Completed foundation:** session, password and authorization providers. Signup/login/logout, OTP and reset controllers remain pending. |
 | `users` | `src/modules/users/*` | Profile, account deletion, role/access data. |
-| `billing` | `src/modules/billing/*` | Usage calculation, estimates, invoice generation, renewal job, coupon logic, wallet. |
+| `billing` | `src/modules/billing/*` | **Completed foundation:** usage calculation, estimates, invoice generation, coupon logic and wallet; controller/payment parity remains pending. |
 | `payments` | `src/modules/payments/*` | Razorpay orders, signature verification, webhook, account-verification payment flow. |
 | `instances` | `src/modules/instances/*` | Customer instance CRUD, credentials, database users, termination and retry. |
 | `admin-databases` | `src/modules/admin-databases/*` | Admin database inspection and destructive lifecycle actions. |
 | `hosting` | `src/modules/hosting/*` | Hosting nodes, allocation reservations, reconciliation, cleanup and purge. |
 | `shared-hosting` | `src/modules/shared-hosting/*` | Free-tier/shared tenant control-plane orchestration and consistency checks. |
 | `support` | `src/modules/support/*` | Tickets, messages, staff status changes and notifications/email. |
-| `policies` | `src/modules/policies/*` | Policy documents, acceptances and default seeding. |
-| `notifications` | `src/modules/notifications/*` | Notification reads/unread count/mark-read. |
+| `policies` | `src/modules/policies/*` | **Completed foundation:** policy service/provider; controller and controlled seed execution remain pending. |
+| `notifications` | `src/modules/notifications/*` | **Completed foundation:** notification service/provider; controller remains pending. |
 | `studio` | `src/modules/studio/*` | One-time handoff redemption and connection URI construction. |
 | `control-plane` | `src/integrations/liorandb-admin/*` | Rust admin HTTP client, typed payloads, URL/SSRF checks and error translation. |
 | `razorpay` | `src/integrations/razorpay/*` | SDK client and HMAC helpers. |
-| `email` | `src/integrations/email/*` | Nodemailer transport and templates. |
-| `crypto` | `src/common/crypto/*` | AES-256-GCM, SHA-256 and secure token/password generation. |
-| `audit` | `src/common/audit/*` | Audit event persistence. |
+| `email` | `src/integrations/email/*` | **Completed foundation:** Nodemailer transport and templates. |
+| `crypto` | `src/common/crypto/*` | **Completed foundation:** AES-256-GCM, SHA-256 and secure token/password generation. |
+| `audit` | `src/common/audit/*` | **Completed foundation:** audit event persistence wrapper. |
 | `rate-limit` | `src/common/rate-limit/*` | Distributed limiter adapter; in-memory behavior is not safe as the production replacement. |
-| `jobs` | `src/jobs/*` | Renewal processing and hosting reconciliation triggers. |
+| `jobs` | `src/jobs/*` | **Completed foundation:** monthly billing provider wrapper; external scheduling and reconciliation triggers remain pending. |
 
 Recommended Nest controller prefixes exactly preserve the current paths (`api/auth`, `api/instances`, etc.) during transition. Do not add a global `/api` prefix unless the Next clients and deployment proxy are changed together.
 
@@ -348,7 +372,7 @@ Known client/route drift found during the audit: `DatabaseActions.tsx` and `Prov
 
 `SMTP_SECURE`, `LIORANDB_CONTROL_PLANE_KEY`, `LIORANDB_DOCKER_MANAGEMENT_URL` appear in `.env.example`/older documentation but were not found as runtime `process.env` reads. `MONGODB_DATABASE` is present in migration prompt text rather than the active database connection path. `NEXT_PUBLIC_*` values belong to the Next client boundary; do not expose server secrets from Nest.
 
-Target config must validate production requirements at startup, especially `AUTH_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, LioranDB URI, control-plane credentials, Razorpay secrets/webhook secret and SMTP credentials. Preserve the development fallback behavior only in a clearly non-production profile.
+Target config validates production requirements at startup, especially `AUTH_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, LioranDB URI and conditionally configured Razorpay/SMTP credentials. It does not generate development or production replacement secrets. Control-plane-specific credentials remain validated at the integration boundary because node-scoped keys are dynamic.
 
 ## Backend architecture risks and performance findings
 
@@ -374,8 +398,8 @@ Target config must validate production requirements at startup, especially `AUTH
 ## Exact implementation order
 
 1. **Freeze and baseline contracts.** Keep the Next app serving traffic. Record the 96 exported methods, response fixtures, cookie behavior, common headers, status mappings, control-plane fixtures and payment/webhook fixtures from this manifest. Do not “fix” business rules during extraction.
-2. **Create target foundations.** Add Config, logging/redaction, security headers, CORS, trusted proxy policy, global validation and the exception filter. Add health/readiness without changing business routes.
-3. **Port persistence.** Add the LioranDB driver, custom adapter compatibility or repositories, all 20 models, collection/index initialization, ObjectId behavior and environment validation. Verify against a non-production database only.
+2. **Create target foundations.** **Completed in this phase:** Config, logging/redaction, security headers, CORS, trusted proxy policy, graceful shutdown and live/readiness health. Global validation and exception mapping remain pending with the controllers.
+3. **Port persistence.** **Completed in this phase:** LioranDB driver, custom adapter compatibility, all 20 models, collection/index initialization, ObjectId behavior and environment validation. No database connection was opened by this audit/build.
 4. **Port crypto/session/auth.** Implement AES-256-GCM ciphertext compatibility, Argon2 verification, iron-session cookie compatibility, auth guards, OTP/password reset/email and audit side effects. Run dual-read/session compatibility before changing traffic.
 5. **Port cross-cutting services.** Audit, notifications, policies, rate limiting, plans, validation, error mapping and wallet. Replace rate limiting with shared storage before production.
 6. **Port billing/payments.** Usage arithmetic, invoices, coupons, Razorpay order/verify/webhook, account verification and renewal job. Add durable idempotency/event guards and compare old/new outputs.
@@ -387,10 +411,10 @@ Target config must validate production requirements at startup, especially `AUTH
 
 ## Validation performed / permitted validation
 
-No tests, lint, typecheck, benchmarks or development servers were run. The permitted builds were run in both repositories with dependencies and build scripts present:
+No tests, lint, standalone typecheck, benchmarks or development servers were run. The permitted builds were run in both repositories with dependencies and build scripts present:
 
 - Dashboard (`C:\pro_projects\app-liorandb-com`): `npm run build` succeeded after an initial sandbox-only failure fetching Google Fonts. Next 16.3.3 compiled, TypeScript completed, page data/static generation completed for 72 pages, and the route listing contained the audited API surface.
-- Nest target (`C:\Users\Omen\Downloads\projects\lcs-backend`): `npm run build` succeeded after an initial sandbox-only `EPERM` creating `dist`. No source fixes were made.
+- Nest target (`C:\Users\Omen\Downloads\projects\lcs-backend`): `npm run build` succeeded after targeted fixes for Express request augmentation, copied-adapter module resolution, and provider wrappers. No runtime database operation was invoked.
 
 The initial failures were environmental (network access to `fonts.googleapis.com` and sandbox write restrictions), not code failures observed in the permitted elevated retries.
 
