@@ -35,7 +35,9 @@ import { PaymentsModule } from './modules/payments/payments.module';
     ConfigModule.forRoot({
       isGlobal: true,
       cache: true,
-      envFilePath: ['.env.local', '.env'],
+      // Never let an automated test accidentally inherit developer or deployment
+      // credentials from .env.local. Tests opt into the disposable .env.test file.
+      envFilePath: process.env.NODE_ENV === 'test' ? ['.env.test'] : ['.env.local', '.env'],
       load: [configuration],
       validate: validateEnvironment,
     }),

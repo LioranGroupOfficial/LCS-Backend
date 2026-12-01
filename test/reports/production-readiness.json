@@ -1,0 +1,23 @@
+{
+  "generatedAt": "2026-12-01",
+  "isolation": {
+    "nodeEnv": "test",
+    "memoryStore": true,
+    "externalDriver": "jest boundary double",
+    "smtp": "disabled",
+    "razorpay": "synthetic credentials only",
+    "controlPlane": "loopback unused port",
+    "approvedWorkloadTargets": ["http://localhost:5000", "http://127.0.0.1:5000"],
+    "localhost5000VerifiedIsolated": false,
+    "workloadExecutionAllowed": false
+  },
+  "routes": { "controllers": 25, "discovered": 99, "tested": 99, "untested": 0 },
+  "tests": { "automated": 323, "passed": 323, "failed": 0, "skipped": 0 },
+  "coverage": { "linePercent": 31.55, "branchPercent": 13.26, "targetLinePercent": 85, "targetBranchPercent": 80 },
+  "performance": { "k6Executed": false, "smoke": "not executed", "baseline": "not executed", "load": "not executed", "spike": "not executed", "stress": "not executed", "soak": "not executed" },
+  "resilience": { "boundedPrimitiveTests": "passed", "processRecovery": "not executed", "dependencyOutageRecovery": "not executed", "memoryLeakAssessment": "not executed" },
+  "security": { "critical": 0, "high": 2, "medium": 3, "informational": 1, "zapPassive": "not executed", "dependencyAudit": "timed out without registry output" },
+  "build": { "command": "pnpm run build", "status": "passed" },
+  "productionReadiness": "not ready",
+  "remainingRisks": ["unsafe external secrets in .env.local", "process-local rate limiter", "low overall coverage", "unexecuted authenticated financial/provisioning flows", "unexecuted load/soak/restart/ZAP testing"]
+}

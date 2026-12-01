@@ -32,6 +32,15 @@ async function bootstrap() {
     },
   });
 
+  // Express body-parser errors occur before Nest exception filters. Convert
+  // oversized JSON payloads into a stable 413 instead of an opaque 500.
+  httpServer.use((error: any, _req: unknown, res: any, next: (error?: unknown) => void) => {
+    if (error?.type === 'entity.too.large' || error?.status === 413) {
+      return res.status(413).json({ error: 'Request body too large', code: 'PAYLOAD_TOO_LARGE' });
+    }
+    return next(error);
+  });
+
   await app.listen(config.get<number>('port', 3000), '0.0.0.0');
 }
 void bootstrap();

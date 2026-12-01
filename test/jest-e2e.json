@@ -3,6 +3,11 @@
   "rootDir": ".",
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
+  "setupFiles": ["<rootDir>/setup/test-env.ts"],
+  "moduleNameMapper": {
+    "^@liorandb/driver$": "<rootDir>/setup/liorandb-driver.mock.ts",
+    "^jose$": "<rootDir>/setup/jose.mock.ts"
+  },
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"
   }
