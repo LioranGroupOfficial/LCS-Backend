@@ -8,6 +8,7 @@ import {
   NotFoundError,
   DRIVER_ERROR_CODES,
 } from '@liorandb/driver';
+import type { CreateIndexOptions } from '@liorandb/driver';
 import { ObjectId, Types } from './object-id';
 
 export { ObjectId, Types };
@@ -791,6 +792,14 @@ export function isTransientError(err: any): boolean {
     status === 503 ||
     status === 504 ||
     Boolean(err.retryable) ||
+    code === DRIVER_ERROR_CODES.CONNECTION_REFUSED ||
+    code === DRIVER_ERROR_CODES.CONNECTION_RESET ||
+    code === DRIVER_ERROR_CODES.CONNECTION_CLOSED ||
+    code === DRIVER_ERROR_CODES.DNS_RESOLUTION_FAILED ||
+    code === DRIVER_ERROR_CODES.REQUEST_TIMEOUT ||
+    code === DRIVER_ERROR_CODES.SERVER_UNAVAILABLE ||
+    code === DRIVER_ERROR_CODES.SERVER_OVERLOADED ||
+    code === DRIVER_ERROR_CODES.SERVER_NOT_READY ||
     code === 'LDB_RATE_LIMITED' ||
     code === 'LDB_SERVER_UNAVAILABLE' ||
     code === 'LDB_REQUEST_TIMEOUT' ||
@@ -803,6 +812,60 @@ export function isTransientError(err: any): boolean {
     msg.includes('temporarily overloaded') ||
     msg.includes('too many requests')
   );
+}
+
+function sameIndexFields(
+  existing: CollectionIndexDefinition,
+  declared: DeclaredIndex
+): boolean {
+  return (
+    existing.fields.length === declared.fields.length &&
+    existing.fields.every((existingField, index) => {
+      const declaredField = declared.fields[index];
+      return (
+        existingField.field === declaredField.field &&
+        existingField.direction.toLowerCase() === declaredField.direction.toLowerCase()
+      );
+    })
+  );
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+}
+
+function isCompatibleIndex(
+  existing: CollectionIndexDefinition,
+  declared: DeclaredIndex
+): boolean {
+  return (
+    sameIndexFields(existing, declared) &&
+    Boolean(existing.unique) === Boolean(declared.options.unique) &&
+    Boolean(existing.sparse) === Boolean(declared.options.sparse) &&
+    sameJsonValue(existing.partialFilter, declared.options.partialFilter)
+  );
+}
+
+function findIndexForDeclaration(
+  existingIndexes: readonly CollectionIndexDefinition[],
+  declared: DeclaredIndex
+): CollectionIndexDefinition | undefined {
+  return existingIndexes.find((existing) => {
+    const sameName = Boolean(declared.options.name) && existing.name === declared.options.name;
+    return sameName || sameIndexFields(existing, declared);
+  });
+}
+
+function supportedIndexOptions(declared: DeclaredIndex): CreateIndexOptions {
+  // @liorandb/driver 2.0.11 intentionally has no TTL index option. The
+  // application already enforces expiresAt predicates, so retain a useful
+  // ordinary index without sending the unsupported MongoDB-only option.
+  return {
+    name: declared.options.name,
+    unique: declared.options.unique,
+    sparse: declared.options.sparse,
+    partialFilter: declared.options.partialFilter,
+  };
 }
 
 /**
@@ -935,7 +998,7 @@ export class Model<T = any> {
         }
       } catch (err: any) {
         if (!isAlreadyExistsError(err)) {
-          console.warn(`[DB] Notice ensuring collection '${this.collectionName}':`, err?.message || err);
+          throw err;
         }
       }
 
@@ -962,30 +1025,15 @@ export class Model<T = any> {
    * Detects incompatible index definitions and fails explicitly rather than silently replacing them.
    */
   public async syncIndexes(collection: LioranCollection): Promise<void> {
-    let existingIndexes: readonly CollectionIndexDefinition[] = [];
-    try {
-      existingIndexes = await withRetry(() => collection.listIndexes());
-    } catch {
-      existingIndexes = [];
-    }
+    let existingIndexes = await withRetry(() => collection.listIndexes());
 
     for (const declared of this.schema.declaredIndexes) {
-      const matching = existingIndexes.find((existing) => {
-        if (declared.options.name && existing.name === declared.options.name) return true;
-        if (existing.fields.length !== declared.fields.length) return false;
-        return existing.fields.every((ef, idx) => {
-          const df = declared.fields[idx];
-          return ef.field === df.field && ef.direction.toLowerCase() === df.direction.toLowerCase();
-        });
-      });
+      const matching = findIndexForDeclaration(existingIndexes, declared);
 
       if (matching) {
-        // Detect incompatible existing index definitions
-        const existingUnique = Boolean(matching.unique);
-        const declaredUnique = Boolean(declared.options.unique);
-        if (existingUnique !== declaredUnique) {
+        if (!isCompatibleIndex(matching, declared)) {
           throw new ConfigurationError(
-            `Index definition conflict on '${this.collectionName}.${matching.name}': server index has unique=${existingUnique}, but schema declares unique=${declaredUnique}. Incompatible index cannot be applied automatically.`
+            `Index definition conflict on '${this.collectionName}.${matching.name}': the existing index is incompatible with the declared schema. Incompatible indexes cannot be replaced automatically.`
           );
         }
         continue;
@@ -1000,8 +1048,7 @@ export class Model<T = any> {
         ) {
           await withRetry(() =>
             collection.createIndex(declared.fields[0].field, {
-              name: declared.options.name,
-              unique: declared.options.unique,
+              ...supportedIndexOptions(declared),
             })
           );
         } else {
@@ -1011,20 +1058,19 @@ export class Model<T = any> {
                 field: f.field,
                 direction: f.direction,
               })),
-              name: declared.options.name,
-              unique: declared.options.unique,
-              sparse: declared.options.sparse,
-              partialFilter: declared.options.partialFilter,
+              ...supportedIndexOptions(declared),
             })
           );
         }
       } catch (err: any) {
-        if (!isAlreadyExistsError(err)) {
-          console.warn(
-            `[DB] Warning synchronizing index '${declared.options.name || declared.fields[0]?.field}' on '${this.collectionName}':`,
-            err?.message || err
-          );
+        if (isAlreadyExistsError(err)) {
+          // A concurrent replica may have created the same index. Re-read and
+          // accept the conflict only when the resulting definition is safe.
+          existingIndexes = await withRetry(() => collection.listIndexes());
+          const concurrent = findIndexForDeclaration(existingIndexes, declared);
+          if (concurrent && isCompatibleIndex(concurrent, declared)) continue;
         }
+        throw err;
       }
     }
   }
@@ -1196,7 +1242,7 @@ export class Model<T = any> {
       return { deletedCount: res.deletedCount, acknowledged: true };
     } catch (err: any) {
       if (isCollectionNotFoundError(err)) {
-        await this.ensureCollectionReady(db).catch(() => {});
+        await this.ensureCollectionReady(db);
         return { deletedCount: 0, acknowledged: true };
       }
       throw err;
@@ -1228,7 +1274,7 @@ export class Model<T = any> {
       return { deletedCount: res.deletedCount, acknowledged: true };
     } catch (err: any) {
       if (isCollectionNotFoundError(err)) {
-        await this.ensureCollectionReady(db).catch(() => {});
+        await this.ensureCollectionReady(db);
         return { deletedCount: 0, acknowledged: true };
       }
       throw err;
@@ -1377,7 +1423,7 @@ export class Model<T = any> {
       return Array.from(results);
     } catch (err: any) {
       if (isCollectionNotFoundError(err)) {
-        await this.ensureCollectionReady(db).catch(() => {});
+        await this.ensureCollectionReady(db);
         return [];
       }
       throw err;
@@ -1514,17 +1560,12 @@ export class Model<T = any> {
         return await withRetry(() => collection.countDocuments(serializedFilter));
       } catch (err: any) {
         if (isCollectionNotFoundError(err)) {
-          await this.ensureCollectionReady(db).catch(() => {});
+          await this.ensureCollectionReady(db);
           return 0;
         }
         if (isUnsupportedOperatorError(err)) {
-          let allDocs: any[] = [];
-          try {
-            const cursor = collection.find({});
-            allDocs = (await withRetry(() => cursor.toArray())) as any[];
-          } catch {
-            allDocs = [];
-          }
+          const cursor = collection.find({});
+          const allDocs = (await withRetry(() => cursor.toArray())) as any[];
           return allDocs.filter((d) => matchesFilter(d, normFilter)).length;
         }
         throw err;
@@ -1555,22 +1596,17 @@ export class Model<T = any> {
       }
     } catch (err: any) {
       if (isCollectionNotFoundError(err)) {
-        await this.ensureCollectionReady(db).catch(() => {});
+        await this.ensureCollectionReady(db);
         docs = [];
       } else if (isUnsupportedOperatorError(err)) {
-        let allRemote: any[] = [];
         try {
           const cursor = collection.find({}, { sort: params.sort });
-          allRemote = (await withRetry(() => cursor.toArray())) as any[];
+          docs = (await withRetry(() => cursor.toArray())) as any[];
         } catch {
-          try {
-            const cursor = collection.find({});
-            allRemote = (await withRetry(() => cursor.toArray())) as any[];
-          } catch {
-            allRemote = [];
-          }
+          const cursor = collection.find({});
+          docs = (await withRetry(() => cursor.toArray())) as any[];
         }
-        docs = allRemote.filter((d) => matchesFilter(d, normFilter));
+        docs = docs.filter((d) => matchesFilter(d, normFilter));
         if (params.skip) {
           docs = docs.slice(params.skip);
         }
