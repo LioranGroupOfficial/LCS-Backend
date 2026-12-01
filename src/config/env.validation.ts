@@ -14,6 +14,9 @@ const DATABASE_KEYS = ['MONGODB_URI', 'LIORANDB_URI'] as const;
 
 function present(value: unknown): value is string { return typeof value === 'string' && value.trim().length > 0; }
 function isHex(value: string, length: number): boolean { return new RegExp(`^[0-9a-fA-F]{${length}}$`).test(value); }
+function isStudioHandoffSecret(value: string): boolean {
+  return /^[A-Za-z0-9_-]{43}$/.test(value) || isHex(value, 64);
+}
 
 /** Fails closed without generating replacement credentials or financial configuration. */
 export function validateEnvironment(config: Record<string, unknown>): Record<string, unknown> {
@@ -26,7 +29,7 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   if (environment !== 'test' && present(config.AUTH_SECRET) && config.AUTH_SECRET.trim().length < 32) failures.push('AUTH_SECRET must contain at least 32 characters');
   if (present(config.SESSION_COOKIE_DOMAIN) && config.SESSION_COOKIE_DOMAIN.trim() !== '.liorandb.com') failures.push('SESSION_COOKIE_DOMAIN may only be .liorandb.com when configured');
   if (present(config.CREDENTIAL_ENCRYPTION_KEY) && !isHex(config.CREDENTIAL_ENCRYPTION_KEY.trim(), 64)) failures.push('CREDENTIAL_ENCRYPTION_KEY must be a 64-character hexadecimal key when configured');
-  if (present(config.LIORANDB_STUDIO_HANDOFF_SECRET) && !/^[A-Za-z0-9_-]{43}$/.test(config.LIORANDB_STUDIO_HANDOFF_SECRET.trim())) failures.push('LIORANDB_STUDIO_HANDOFF_SECRET must be a 43-character base64url key when configured');
+  if (present(config.LIORANDB_STUDIO_HANDOFF_SECRET) && !isStudioHandoffSecret(config.LIORANDB_STUDIO_HANDOFF_SECRET.trim())) failures.push('LIORANDB_STUDIO_HANDOFF_SECRET must be a 43-character base64url or 64-character hexadecimal 32-byte key when configured');
   const razorpayConfigured = present(config.RAZORPAY_KEY_ID) || present(config.RAZORPAY_KEY_SECRET) || present(config.RAZORPAY_WEBHOOK_SECRET);
   if (razorpayConfigured && (!present(config.RAZORPAY_KEY_ID) || !present(config.RAZORPAY_KEY_SECRET))) failures.push('RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be configured together');
   if (environment === 'production' && (present(config.RAZORPAY_KEY_ID) || present(config.RAZORPAY_KEY_SECRET)) && !present(config.RAZORPAY_WEBHOOK_SECRET)) failures.push('RAZORPAY_WEBHOOK_SECRET is required in production when Razorpay is configured');

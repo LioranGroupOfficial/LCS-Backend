@@ -7,7 +7,16 @@ const HANDOFF_TYP = 'liorandb-studio-handoff+jwe';
 const HANDOFF_TTL_SECONDS = 60;
 
 export interface StudioHandoffPayload extends JWTPayload { version: 1; purpose: 'studio-handoff'; iss: typeof HANDOFF_ISSUER; aud: typeof HANDOFF_AUDIENCE; customerId: string; instanceId: string; databaseName: string; connectionUri: string; jti: string; iat: number; nbf: number; exp: number; }
-function secret(): Uint8Array { const encoded = process.env.LIORANDB_STUDIO_HANDOFF_SECRET?.trim(); if (!encoded || encoded.length !== 43 || !/^[A-Za-z0-9_-]+$/.test(encoded)) throw new Error('Studio handoff encryption is not configured.'); const value = Buffer.from(encoded, 'base64url'); if (value.length !== 32 || value.toString('base64url') !== encoded) throw new Error('Studio handoff encryption is not configured.'); return value; }
+function secret(): Uint8Array {
+  const encoded = process.env.LIORANDB_STUDIO_HANDOFF_SECRET?.trim();
+  if (!encoded) throw new Error('Studio handoff encryption is not configured.');
+  if (/^[A-Za-z0-9_-]{43}$/.test(encoded)) {
+    const value = Buffer.from(encoded, 'base64url');
+    if (value.length === 32 && value.toString('base64url') === encoded) return value;
+  }
+  if (/^[0-9a-fA-F]{64}$/.test(encoded)) return Buffer.from(encoded, 'hex');
+  throw new Error('Studio handoff encryption is not configured.');
+}
 function validString(value: unknown): value is string { return typeof value === 'string' && value.length > 0 && value.length <= 16384; }
 function validate(payload: Record<string, unknown>): StudioHandoffPayload { const p = payload as any; if (p.version !== 1 || p.purpose !== 'studio-handoff' || p.iss !== HANDOFF_ISSUER || p.aud !== HANDOFF_AUDIENCE || !validString(p.customerId) || !validString(p.instanceId) || !validString(p.databaseName) || !validString(p.connectionUri) || !validString(p.jti) || !/^[A-Za-z0-9_-]{22,}$/.test(p.jti) || ![p.iat, p.nbf, p.exp].every((n) => typeof n === 'number' && Number.isSafeInteger(n)) || p.exp <= p.iat || p.nbf > p.iat) throw new Error('Invalid Studio handoff.'); return p as StudioHandoffPayload; }
 export async function encryptStudioHandoff(input: { customerId: string; instanceId: string; databaseName: string; connectionUri: string }) { const now = Math.floor(Date.now() / 1000); const payload: StudioHandoffPayload = { version: 1, purpose: 'studio-handoff', iss: HANDOFF_ISSUER, aud: HANDOFF_AUDIENCE, customerId: input.customerId, instanceId: input.instanceId, databaseName: input.databaseName, connectionUri: input.connectionUri, jti: generateSecureToken(16), iat: now, nbf: now, exp: now + HANDOFF_TTL_SECONDS }; const token = await new EncryptJWT(payload).setProtectedHeader({ alg: 'dir', enc: 'A256GCM', typ: HANDOFF_TYP }).encrypt(secret()); return { token, payload, expiresAt: new Date(payload.exp * 1000) }; }
