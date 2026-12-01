@@ -45,6 +45,7 @@
     "@nestjs/platform-express": "^11.0.1",
     "@liorandb/driver": "^2.0.11",
     "argon2": "^0.45.1",
+    "express": "^5.2.1",
     "iron-session": "^8.0.4",
     "jose": "^6.2.10",
     "nodemailer": "^9.0.5",
