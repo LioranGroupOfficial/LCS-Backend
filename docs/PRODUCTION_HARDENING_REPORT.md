@@ -150,7 +150,7 @@ All tests were written but unexecuted, as required. No real database, Razorpay, 
 
 ## 9. Dependency changes and audits
 
-No runtime or development dependency was added, removed, or upgraded. The existing pnpm lockfile was preserved.
+No runtime or development package dependency was added, removed, or upgraded. The existing pnpm lockfile was preserved. The package manager is now pinned to pnpm 10.33.0, and only the reviewed native build dependencies (`@parcel/watcher`, `argon2`, `protobufjs`) are permitted to run install-time build scripts.
 
 - `npm audit --omit=dev --json`: not usable because the repository has no `package-lock.json` (`ENOLOCK`).
 - `pnpm audit --prod --audit-level high`: attempted as a read-only audit but could not reach the npm audit endpoint from the environment (`EACCES`/registry request failure).
@@ -170,7 +170,7 @@ The unique financial indexes require a staging/preflight duplicate scan before p
 
 ## 11. Deployment considerations
 
-The added Dockerfile builds with pnpm, compiles in a build stage, prunes development dependencies, runs as the non-root `node` user, exposes port 5000, and includes a liveness health check. Docker build/execution was not run. The existing Caddy/VPS architecture remains the deployment boundary; no live infrastructure was changed.
+The added Dockerfile builds with pinned pnpm, installs Python/compiler tooling only in the build stage for the `argon2` native fallback, prunes development dependencies, runs as the non-root `node` user, exposes port 5000, and includes a liveness health check. The requested `docker build --pull --platform linux/amd64 -t liorandb/api:backend .` completed successfully. The existing Caddy/VPS architecture remains the deployment boundary; no live infrastructure was changed.
 
 CI has read-only repository permissions, does not deploy, and pins checkout/CodeQL actions to immutable commit SHAs. Pull requests receive no production secrets. CodeQL and CI results are unverified until GitHub executes them.
 
@@ -184,9 +184,11 @@ npm run build
 
 Result: **passed** (`nest build`, exit code 0). The build passed after the final source changes.
 
+Container validation: **passed** for `linux/amd64` with image tag `liorandb/api:backend`. The image compiled the application, pruned development dependencies, and exported successfully.
+
 ## 13. Tests not executed
 
-The existing test suite and the new regression tests were not executed. No lint, formatting sweep, test/e2e/integration/concurrency/resilience/load/stress/spike/soak command, development server, Docker command, migration, seed, payment, email, provisioning, or live control-plane operation was run.
+The existing test suite and the new regression tests were not executed. No lint, formatting sweep, test/e2e/integration/concurrency/resilience/load/stress/spike/soak command, development server, migration, seed, payment, email, provisioning, or live control-plane operation was run. The requested Docker image build was executed successfully; the image was not run.
 
 ## 14. Remaining vulnerabilities and unverified assumptions
 
