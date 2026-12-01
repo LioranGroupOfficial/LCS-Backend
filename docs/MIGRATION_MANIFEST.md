@@ -526,3 +526,19 @@ The following frontend surfaces still require confirmed Nest replacements before
 ### Deployment readiness decision
 
 Both applications may compile independently, but the architecture is **not ready for destructive cleanup or final cutover**. It is suitable for staged deployment of the implemented Nest route families only after staging verification of session cookies, CORS/CSRF, payment/webhook idempotency, provisioning races, Studio handoff, no-store credential responses and single-consumer cron behavior. Complete the read endpoints above, then repeat the route/caller audit before deleting Next backend code or removing frontend server dependencies.
+
+## Dashboard responsiveness summary wave (2026-12-01)
+
+### Completed
+
+- Added `GET /api/customer/dashboard/summary` in `src/modules/customers/`.
+- Preserved the dashboard's existing instance scope (`customerId` or legacy `userId`, excluding only `TERMINATED`), active statuses (`ACTIVE`/`RUNNING`), backup predicate (`backupEnabled`), and unpaid invoice statuses (`OPEN`/`OVERDUE`).
+- Returns `instanceCounts`, `outstandingInvoices` in integer paise, the existing `billingEstimate` calculation, and six recent display-safe instances.
+- Uses scoped `countDocuments`, an invoice `$group` aggregation, a six-record positive projection, and parallel independent reads. Recent instances omit encrypted credentials, database users, control-plane fields and other secret-bearing fields.
+- Added private `no-store` response handling and a typed frontend API helper. Dashboard widgets now share one request-scoped summary fetch instead of separately requesting instances, invoices and the billing estimate. Existing widget labels, skeletons, error states and styling remain unchanged.
+
+### Validation and limits
+
+- `npm run build` passed in both the matching frontend workspace (`C:\pro_projects\app-liorandb-com`) and `C:\Users\Omen\Downloads\projects\lcs-backend`.
+- No runtime database calls, tests, load tests or benchmarks were run. The request reduction and query shaping are expected performance opportunities; no latency or percentage improvement is claimed without measurements.
+- Existing list/estimate/invoice API helpers remain for other pages and are not removed in this wave. Staged verification must confirm response parity, cache behavior and the existing billing calculation under representative customer data.
