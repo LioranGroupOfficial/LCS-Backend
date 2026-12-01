@@ -8,6 +8,8 @@ import { VerifiedEmailGuard } from '../../common/guards/auth.guards';
 import { RateLimitService } from '../../common/guards/rate-limit.service';
 import { SessionService } from '../auth/session.service';
 import { createRazorpayOrder, fetchRazorpayOrderPayments, fetchRazorpayPayment, verifyRazorpaySignature } from '../../integrations/razorpay';
+import { AccountVerificationPaymentService } from '../payments/account-verification-payment.service';
+import { ACCOUNT_VERIFICATION_AMOUNT_PAISE, ACCOUNT_VERIFICATION_AMOUNT_RUPEES, ACCOUNT_VERIFICATION_CURRENCY, isCapturedAccountVerificationPayment, isAuthoritativeAccountVerificationRecord } from '../payments/payment-policy';
 
 @Controller('api/account-verification')
 @UseGuards(VerifiedEmailGuard)
@@ -15,6 +17,7 @@ export class AccountVerificationController {
   constructor(
     private readonly rateLimit: RateLimitService,
     private readonly sessions: SessionService,
+    private readonly settlement: AccountVerificationPaymentService,
   ) {}
 
   @Post('create-order')
@@ -29,8 +32,11 @@ export class AccountVerificationController {
     const cutoff = new Date(Date.now() - 15 * 60 * 1000);
     const existing = await Payment.findOne({ userId: dbUser._id, type: 'account_verification', status: 'PENDING', createdAt: { $gte: cutoff } }).sort({ createdAt: -1 });
     if (existing?.razorpayOrderId) return this.orderResponse(dbUser, existing.razorpayOrderId);
-    const order = await createRazorpayOrder({ amountPaise: 3000, currency: 'INR', receipt: `act_ver_${dbUser._id.toString().slice(-6)}_${Date.now().toString().slice(-6)}`, notes: { userId: dbUser._id.toString(), userEmail: dbUser.email, type: 'ACCOUNT_VERIFICATION' } });
-    await Payment.create({ userId: dbUser._id, amount: 30, amountPaise: 3000, currency: 'INR', status: 'PENDING', type: 'account_verification', razorpayOrderId: order.id, notes: 'One-time account verification payment', metadata: { receipt: order.receipt, ip: this.ip(req), userAgent: req.get('user-agent') } });
+    const order = await createRazorpayOrder({ amountPaise: ACCOUNT_VERIFICATION_AMOUNT_PAISE, currency: ACCOUNT_VERIFICATION_CURRENCY, receipt: `act_ver_${dbUser._id.toString().slice(-6)}_${Date.now().toString().slice(-6)}`, notes: { userId: dbUser._id.toString(), userEmail: dbUser.email, type: 'ACCOUNT_VERIFICATION' } });
+    if (order.amount !== ACCOUNT_VERIFICATION_AMOUNT_PAISE || order.currency !== ACCOUNT_VERIFICATION_CURRENCY) {
+      return this.response(res, 502, { error: 'Payment provider returned an invalid account-verification order.' });
+    }
+    await Payment.create({ userId: dbUser._id, amount: ACCOUNT_VERIFICATION_AMOUNT_RUPEES, amountPaise: ACCOUNT_VERIFICATION_AMOUNT_PAISE, currency: ACCOUNT_VERIFICATION_CURRENCY, status: 'PENDING', type: 'account_verification', razorpayOrderId: order.id, notes: 'One-time account verification payment', metadata: { receipt: order.receipt, ip: this.ip(req), userAgent: req.get('user-agent') } });
     await User.findByIdAndUpdate(dbUser._id, { $set: { 'accountVerification.razorpayOrderId': order.id, 'accountVerification.status': 'PENDING' } });
     await createAuditLog({ userId: dbUser._id.toString(), actorId: dbUser._id.toString(), actorRole: 'customer', action: 'ACCOUNT_VERIFICATION_ORDER_CREATED', entityType: 'Payment', entityId: order.id, metadata: { orderId: order.id, amountPaise: 3000, currency: 'INR' }, ip: this.ip(req), userAgent: req.get('user-agent') || undefined });
     return this.orderResponse(dbUser, order.id);
@@ -40,7 +46,7 @@ export class AccountVerificationController {
   async confirm(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: unknown) {
     const sessionUser = req.authUser!;
     await connectToDatabase();
-    const input = body as Record<string, unknown>;
+    const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     const orderId = String(input.razorpayOrderId || '');
     const paymentId = String(input.razorpayPaymentId || '');
     const signature = String(input.razorpaySignature || '');
@@ -52,13 +58,13 @@ export class AccountVerificationController {
     let payment;
     try { payment = await fetchRazorpayPayment(paymentId); } catch { return this.response(res, 502, { error: 'Unable to verify payment with Razorpay. Please try checking status in a moment.' }); }
     if (!payment) return this.response(res, 404, { error: 'Payment record not found on Razorpay.' });
-    if (payment.order_id && payment.order_id !== orderId) return this.response(res, 400, { error: 'Payment order mismatch.' });
-    if (payment.amount !== 3000 || payment.currency !== 'INR') return this.response(res, 400, { error: 'Payment amount or currency mismatch.' });
-    if (payment.status !== 'captured' && payment.status !== 'authorized') return this.response(res, 400, { error: `Payment is not in captured status (current status: ${payment.status}).` });
-    const paidAt = new Date();
-    const updatedUser = await User.findOneAndUpdate({ _id: sessionUser.userId }, { $set: { accountVerification: { feePaid: true, amountPaid: 30, currency: 'INR', paidAt, razorpayOrderId: orderId, razorpayPaymentId: paymentId, verificationMethod: 'RAZORPAY', status: 'VERIFIED' }, accountRegistrationPaid: true, accountRegistrationPaidAt: paidAt, onboardingStage: 'ACTIVE' } }, { returnDocument: 'after' });
-    if (!updatedUser) return this.response(res, 404, { error: 'User account could not be updated.' });
-    await Payment.findOneAndUpdate({ razorpayOrderId: orderId }, { $set: { userId: sessionUser.userId, amount: 30, amountPaise: 3000, currency: 'INR', status: 'PAID', type: 'account_verification', razorpayPaymentId: paymentId, razorpaySignature: signature, razorpaySignatureVerified: true, paidAt, notes: 'Account verification payment (Verified)' } }, { upsert: true });
+    if (!isCapturedAccountVerificationPayment(payment, orderId) || payment.id !== paymentId) return this.response(res, 400, { error: 'Payment amount, currency, order, or capture status mismatch.' });
+    const authoritative = await Payment.findOne({ razorpayOrderId: orderId, type: 'account_verification' }).lean();
+    if (!isAuthoritativeAccountVerificationRecord(authoritative) || authoritative?.userId.toString() !== sessionUser.userId) {
+      return this.response(res, 400, { error: 'Payment order is not valid for this account.' });
+    }
+    const settled = await this.settlement.settle({ orderId, paymentId, userId: sessionUser.userId, signature });
+    if (!settled.settled) return this.response(res, 400, { error: 'Payment could not be settled.' });
     try {
       const session = await this.sessions.getSession(req, res);
       if (session.userId === sessionUser.userId) {
@@ -67,9 +73,9 @@ export class AccountVerificationController {
       }
     } catch { /* database state remains authoritative */ }
     await createAuditLog({ userId: sessionUser.userId, actorId: sessionUser.userId, actorRole: sessionUser.role, action: 'ACCOUNT_VERIFICATION_PAYMENT_SUCCEEDED', entityType: 'Payment', entityId: orderId, metadata: { orderId, paymentId, amountPaise: 3000, currency: 'INR' }, ip: this.ip(req), userAgent: req.get('user-agent') || undefined });
-    await createAuditLog({ userId: sessionUser.userId, actorId: sessionUser.userId, actorRole: sessionUser.role, action: 'ACCOUNT_VERIFICATION_COMPLETED', entityType: 'User', entityId: sessionUser.userId, metadata: { paidAt, orderId, paymentId }, ip: this.ip(req), userAgent: req.get('user-agent') || undefined });
+    await createAuditLog({ userId: sessionUser.userId, actorId: sessionUser.userId, actorRole: sessionUser.role, action: 'ACCOUNT_VERIFICATION_COMPLETED', entityType: 'User', entityId: sessionUser.userId, metadata: { orderId, paymentId }, ip: this.ip(req), userAgent: req.get('user-agent') || undefined });
     await createNotification({ userId: sessionUser.userId, type: 'PAYMENT_RECEIVED', title: 'Account Activated', body: 'Your account verification payment was received. You have full access to LCS.', link: '/dashboard' });
-    return { success: true, verified: true, message: 'Account verified successfully.' };
+    return { success: true, verified: true, message: settled.alreadySettled ? 'Account is already verified.' : 'Account verified successfully.' };
   }
 
   @Get('status')
@@ -83,11 +89,10 @@ export class AccountVerificationController {
     if (pending?.razorpayOrderId) {
       try {
         const payments = await fetchRazorpayOrderPayments(pending.razorpayOrderId);
-        const successful = payments.items?.find((item) => (item.status === 'captured' || item.status === 'authorized') && item.amount === 3000);
+        const successful = payments.items?.find((item) => isCapturedAccountVerificationPayment(item, pending.razorpayOrderId!));
         if (successful) {
-          const paidAt = new Date();
-          await User.findByIdAndUpdate(dbUser._id, { $set: { accountVerification: { feePaid: true, amountPaid: 30, currency: 'INR', paidAt, razorpayOrderId: pending.razorpayOrderId, razorpayPaymentId: successful.id, verificationMethod: 'RAZORPAY', status: 'VERIFIED' }, accountRegistrationPaid: true, accountRegistrationPaidAt: paidAt, onboardingStage: 'ACTIVE' } });
-          await Payment.findByIdAndUpdate(pending._id, { $set: { status: 'PAID', razorpayPaymentId: successful.id, paidAt, notes: 'Reconciled via Status Check API' } });
+          const settled = await this.settlement.settle({ orderId: pending.razorpayOrderId!, paymentId: successful.id, userId: sessionUser.userId });
+          if (!settled.settled) return { verified: false, status: 'UNPAID', message: 'Payment could not be reconciled.' };
           try {
             const session = await this.sessions.getSession(req, res);
             if (session.userId === sessionUser.userId) {

@@ -9,6 +9,7 @@ export interface SessionData {
   role: 'customer' | 'admin' | 'support';
   emailVerified: boolean;
   accountVerified?: boolean;
+  sessionVersion?: number;
 }
 
 export const SESSION_OPTIONS = {
@@ -54,6 +55,7 @@ export class SessionService {
         role: session.role,
         emailVerified: session.emailVerified,
         accountVerified: session.accountVerified,
+        sessionVersion: session.sessionVersion,
       };
     } catch {
       return null;

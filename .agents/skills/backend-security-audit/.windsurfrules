@@ -1,0 +1,37 @@
+# Windsurf Rules — Backend Security Audit
+#
+# Copy this file to the ROOT of your project (keep the name `.windsurfrules`),
+# or paste its contents into Windsurf's global/workspace rules. Full skill: SKILL.md + AGENTS.md.
+
+When the task involves backend/API security for this app, follow SKILL.md and AGENTS.md exactly. Key rules:
+
+- Find the REAL, exploitable weakness before changing anything. Every fix must trace to a named risk: a hardcoded key, a route with no ownership check (IDOR), a client-trusted price, a raw SQL concat, a missing rate limit. Do not bolt on controls that break the app or don't address a real hole.
+
+- NEVER print a discovered secret's value. Report location (file:line) and type only, redacted. If a secret is exposed or lives in git history, tell the user to ROTATE it immediately — moving it to an env var does not un-leak it.
+
+- Run the checks IN ORDER:
+  1. Secrets & credentials (scan code AND git history)
+  2. PII data flow (logs, third-party payloads, deletion path)
+  3. Passwords & sessions (bcrypt/argon2; httpOnly cookies, not localStorage)
+  4. Authentication (JWT signing/expiry/algorithm-pin, reset tokens, rate limits, no default admin)
+  5. Authorization & IDOR (ownership on every ID; server-side role checks; tenant scoping)
+  6. Input & injection (parameterized queries, XSS, command, file uploads, validation)
+  7. Payments & business logic (server-side totals, webhook signatures, abuse vectors, idempotency)
+  8. API / transport / errors (CORS, helmet/security headers, generic errors + correlation ID, TLS)
+  9. Production hardening (debug/test endpoints, env fail-fast, DB security, npm audit)
+  10. Attacker's-perspective pass (LAST): ID tampering, login bypass, priv-esc, abuse, injection, internal exposure
+
+- Verify, don't assume. Use tools where available and quote results:
+  * gitleaks detect --source . --redact -v   (and --log-opts="--all" for history)
+  * npm audit   (or pnpm/yarn audit)
+  * npx semgrep --config auto .
+  * npm run typecheck / lint / test
+  Mark any check you cannot run as "unverified until run" with the exact command.
+
+- Label each finding Confirmed vs Potential; assign a severity (Critical/High/Medium/Low). NEVER claim the app is "secure" — report what was checked and fixed, and what needs human review.
+
+- Do NOT: weaken or remove existing security controls to make something work; exfiltrate data, hit third-party/production systems, or run destructive commands during the audit; change auth/payment/data behavior in ways that alter product behavior without calling it out; add heavy security libraries without a reason.
+
+- Present a fix plan (issues, files, strategy, verification, risk) BEFORE editing. Do the attacker's pass last.
+
+- Final report must include: Summary, Issues Found (severity + Confirmed/Potential), Fixes Applied, Files Changed, Verification, Secrets To Rotate, Remaining Risks, Next Steps. Recommend a professional human security review for apps handling real money or sensitive PII at scale. Use the checklists in checklists/ and the worked examples in examples/.

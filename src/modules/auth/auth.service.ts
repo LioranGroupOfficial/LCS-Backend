@@ -131,6 +131,7 @@ export async function loginUser(
     email: user.email,
     role: user.role,
     emailVerified: user.emailVerified,
+    sessionVersion: user.sessionVersion ?? 0,
   };
 
   // Persist session
@@ -139,6 +140,7 @@ export async function loginUser(
   session.email = sessionData.email;
   session.role = sessionData.role;
   session.emailVerified = sessionData.emailVerified;
+  session.sessionVersion = sessionData.sessionVersion;
   await session.save();
 
   await createAuditLog({
@@ -364,7 +366,7 @@ export async function resetPassword(
   }
 
   const passwordHash = await hashPassword(newPassword);
-  await User.findByIdAndUpdate(user._id, { passwordHash });
+  await User.findByIdAndUpdate(user._id, { $set: { passwordHash }, $inc: { sessionVersion: 1 } });
 
   // Mark token as used
   await PasswordReset.findByIdAndUpdate(resetRecord._id, { usedAt: new Date() });

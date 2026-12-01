@@ -54,6 +54,7 @@ describe('HTTP security boundaries', () => {
     ['/api/admin/hosting', 'GET'],
     ['/api/admin/databases', 'GET'],
     ['/api/admin/shared-hosting', 'GET'],
+    ['/api/system/database/reconnect', 'POST'],
     ['/api/support-not-real', 'GET'],
   ])('does not expose protected route %s to unauthenticated callers', async (path, method) => {
     const response = method === 'GET' ? await request(app.getHttpServer()).get(path) : await request(app.getHttpServer()).post(path);

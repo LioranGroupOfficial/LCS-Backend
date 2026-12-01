@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 type RateLimitEntry = { count: number; resetAt: number };
 type RateLimitResult = { allowed: boolean; remaining: number; resetAt: Date };
+const MAX_ENTRIES = 10_000;
 
 const LIMITS: Record<string, { maxRequests: number; windowMs: number }> = {
   login: { maxRequests: 10, windowMs: 15 * 60 * 1000 },
@@ -24,6 +25,15 @@ export class RateLimitService {
     if (!limit) return { allowed: true, remaining: 999, resetAt: new Date() };
     const now = Date.now();
     const key = `${action}:${identifier}`;
+    if (this.store.size >= MAX_ENTRIES && !this.store.has(key)) {
+      for (const [candidate, value] of this.store) {
+        if (value.resetAt <= now) this.store.delete(candidate);
+        if (this.store.size < MAX_ENTRIES) break;
+      }
+      if (this.store.size >= MAX_ENTRIES) {
+        return { allowed: false, remaining: 0, resetAt: new Date(now + 1000) };
+      }
+    }
     const entry = this.store.get(key);
     if (!entry || now > entry.resetAt) {
       this.store.set(key, { count: 1, resetAt: now + limit.windowMs });

@@ -34,7 +34,7 @@ export class SessionAuthGuard implements CanActivate {
     }
     await connectToDatabase();
     const user = await User.findById(session.userId).lean();
-    if (!user || user.isActive === false) {
+    if (!user || user.isActive === false || session.role !== user.role || (session.sessionVersion ?? 0) !== (user.sessionVersion ?? 0)) {
       throw new UnauthorizedException({ error: 'Authentication required', code: 'AUTHENTICATION_REQUIRED' });
     }
     req.authUser = {

@@ -39,6 +39,7 @@ export interface IUser extends Document {
   accountRegistrationPaidAt?: Date;
   razorpayCustomerId?: string;
   isActive: boolean;
+  sessionVersion: number;
   lastLoginAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -113,6 +114,7 @@ const UserSchema = new Schema<IUser>(
       default: 'EMAIL_VERIFICATION',
     },
     isActive: { type: Boolean, default: true },
+    sessionVersion: { type: Number, default: 0 },
     lastLoginAt: { type: Date },
   },
   { timestamps: true }

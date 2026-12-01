@@ -1,0 +1,34 @@
+---
+description: Backend security — audit, fix, and verify secrets, PII, auth, authorization/IDOR, injection, payments, and production hardening. Triggers on API/route/controller/middleware/auth/DB/webhook or config work, or when handling a pre-launch security review.
+globs:
+  - "src/**"
+  - "app/**"
+  - "pages/api/**"
+  - "server/**"
+  - "api/**"
+  - "functions/**"
+  - "routes/**"
+  - "controllers/**"
+  - "middleware/**"
+  - "middleware.ts"
+  - "lib/**"
+  - "auth/**"
+  - "prisma/**"
+  - "supabase/**"
+  - "*.env*"
+  - ".gitignore"
+  - "next.config.*"
+alwaysApply: false
+---
+
+# Backend Security Audit (Cursor Rule)
+
+When auditing or changing backend security for this project, follow the full skill in `SKILL.md` and the behavior contract in `AGENTS.md` (same folder). Summary of non-negotiables:
+
+- **Find the real, exploitable weakness first** — don't blindly bolt on controls. Every fix traces to a named risk (hardcoded key, route with no ownership check, client-trusted price, raw SQL concat).
+- **Never print a discovered secret's value.** Report location (`file:line`) + type, redacted. If a secret is exposed or in **git history**, tell the user to **rotate it immediately** — moving it to env does not un-leak it.
+- **Run the checks in order:** secrets (code + git history) → PII flow → passwords/sessions → auth → authorization/IDOR → input/injection → payments/logic → API/transport/errors → production hardening → attacker's-perspective pass (last).
+- **Verify, don't assume.** Use tools where available and quote results: `gitleaks detect --redact` (+ `--log-opts="--all"`), `npm audit`, `npx semgrep --config auto .`, plus `typecheck`/`lint`/`test`. Mark unrun checks "unverified until run."
+- **Label Confirmed vs Potential;** assign severity (Critical/High/Medium/Low). **Never claim the app is "secure."**
+- **Do NOT:** weaken/remove existing security controls; exfiltrate data or hit production/third-party systems; change auth/payment/data behavior without calling it out; add heavy security libs without a reason.
+- **Report** with: Summary, Issues (severity + status), Fixes Applied, Files Changed, Verification, Secrets To Rotate, Remaining Risks, Next Steps. Recommend a human review for money/PII-at-scale apps. Use the checklists in `checklists/` and the worked examples in `examples/`.

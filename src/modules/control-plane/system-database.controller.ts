@@ -2,8 +2,12 @@ import { Controller, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { reconnectToDatabase } from '../../database';
 import { RateLimitService } from '../../common/guards/rate-limit.service';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { RolesGuard, SessionAuthGuard } from '../../common/guards/auth.guards';
 
 @Controller('api/system/database')
+@UseGuards(SessionAuthGuard, RolesGuard)
+@Roles('admin')
 export class SystemDatabaseController {
   constructor(private readonly rateLimit: RateLimitService) {}
 

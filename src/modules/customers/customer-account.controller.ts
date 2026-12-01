@@ -26,7 +26,7 @@ export class CustomerAccountController {
     const user = await User.findById(req.authUser!.userId);
     if (!user) return this.status(res, 404, { error: 'User not found.' });
     if (!(await verifyPassword(user.passwordHash, parsed.data.currentPassword))) return this.status(res, 400, { error: 'Current password is incorrect.' });
-    await User.findByIdAndUpdate(user._id, { passwordHash: await hashPassword(parsed.data.newPassword) });
+    await User.findByIdAndUpdate(user._id, { $set: { passwordHash: await hashPassword(parsed.data.newPassword) }, $inc: { sessionVersion: 1 } });
     await createAuditLog({ actorId: user._id.toString(), actorRole: user.role, action: 'PASSWORD_CHANGED', entityType: 'User', entityId: user._id.toString() });
     await sendEmail({ to: user.email, subject: 'Your LioranDB password was changed', html: passwordChangedTemplate() });
     return { success: true, message: 'Password updated successfully.' };

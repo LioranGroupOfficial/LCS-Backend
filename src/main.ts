@@ -2,9 +2,10 @@ import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { AppModule } from './app.module';
 import { StructuredLogger } from './common/logging/structured-logger.service';
+import * as express from 'express';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { rawBody: true });
+  const app = await NestFactory.create(AppModule, { rawBody: true, bodyParser: false });
   const logger = app.get(StructuredLogger);
   app.useLogger(logger);
   app.enableShutdownHooks();
@@ -13,6 +14,19 @@ async function bootstrap() {
   // This must be changed if the production topology adds or removes a hop.
   const httpServer = app.getHttpAdapter().getInstance();
   httpServer.set('trust proxy', 1);
+  // Bound parser memory and give stalled requests a deterministic outcome.
+  httpServer.use(express.json({ limit: '64kb', verify: (req: any, _res, buffer) => { req.rawBody = Buffer.from(buffer); } }));
+  httpServer.use(express.urlencoded({ extended: false, limit: '16kb' }));
+  httpServer.use((req: any, res: any, next: () => void) => {
+    const timeoutMs = 15_000;
+    const timer = setTimeout(() => {
+      if (res.headersSent) return res.destroy();
+      res.status(408).json({ error: 'Request timed out', code: 'REQUEST_TIMEOUT' });
+    }, timeoutMs);
+    res.once('finish', () => clearTimeout(timer));
+    res.once('close', () => clearTimeout(timer));
+    next();
+  });
 
   const config = app.get(ConfigService);
   const appUrl = config.get<string>('appUrl');
