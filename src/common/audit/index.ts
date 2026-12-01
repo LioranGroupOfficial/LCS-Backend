@@ -29,7 +29,7 @@ export async function createAuditLog(params: CreateAuditLogParams): Promise<void
     });
   } catch (err) {
     // Audit log failure must not break the main operation
-    console.error('[AuditLog] Failed to create audit log entry:', err);
+    console.error('[AuditLog] Failed to create audit log entry');
   }
 }
 

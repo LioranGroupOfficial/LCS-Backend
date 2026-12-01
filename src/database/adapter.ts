@@ -1121,9 +1121,10 @@ export class Model<T = any> {
     const serializedFilter = serializeForLioran(normFilter);
     const serializedUpdate = serializeForLioran(update);
 
-    const res = await withRetry(() =>
-      collection.updateOne(serializedFilter, serializedUpdate, { upsert: options?.upsert })
-    );
+    // Do not replay a non-idempotent update ($inc/$push) after an ambiguous
+    // network failure. The LioranDB driver supplies an idempotency key and
+    // performs its own bounded retry handling for this operation.
+    const res = await collection.updateOne(serializedFilter, serializedUpdate, { upsert: options?.upsert });
     return {
       matchedCount: res.matchedCount,
       modifiedCount: res.modifiedCount,
@@ -1160,9 +1161,7 @@ export class Model<T = any> {
     const serializedFilter = serializeForLioran(normFilter);
     const serializedUpdate = serializeForLioran(update);
 
-    const res = await withRetry(() =>
-      collection.updateMany(serializedFilter, serializedUpdate, { upsert: options?.upsert })
-    );
+    const res = await collection.updateMany(serializedFilter, serializedUpdate, { upsert: options?.upsert });
     return {
       matchedCount: res.matchedCount,
       modifiedCount: res.modifiedCount,
@@ -1239,6 +1238,24 @@ export class Model<T = any> {
   public async findOneAndUpdate(filter: any, update: any, options?: QueryOptions): Promise<HydratedDocument<T> | null> {
     const returnAfter = options?.new || options?.returnDocument === 'after';
     const normFilter = normalizeFilter(filter);
+
+    if (!isMemoryModeEnabled()) {
+      // LioranDB exposes atomic updateOne, but not findOneAndUpdate. The
+      // previous implementation read a document and then saved it wholesale,
+      // allowing concurrent writers to overwrite each other. Re-read only to
+      // provide the requested return value, and make the actual write an
+      // atomic, filter-guarded update on the server.
+      const before = await this.findOne(normFilter).exec();
+      if (!before && !options?.upsert) return null;
+
+      const guardedFilter = before ? { ...normFilter, _id: before._id } : normFilter;
+      const result = await this.updateOne(guardedFilter, update, { upsert: options?.upsert });
+      if (result.matchedCount !== 1 && !result.upsertedId) return null;
+      if (!returnAfter) return before;
+
+      const updatedId = result.upsertedId || before?._id;
+      return updatedId ? this.findById(updatedId).exec() : null;
+    }
 
     let doc = await this.findOne(normFilter).exec();
     if (!doc && options?.upsert) {
@@ -1407,16 +1424,16 @@ export class Model<T = any> {
 
     if (isNew) {
       // Direct insert for new documents respects uniqueness constraints
-      await withRetry(() => collection.insertOne(serialized));
+      await collection.insertOne(serialized);
       doc._isNew = false;
     } else {
       // Exclude _id from $set payload to prevent immutable _id modification violations
       const fieldsToUpdate = { ...serialized };
       delete fieldsToUpdate._id;
-      const res = await withRetry(() => collection.updateOne({ _id: idStr }, { $set: fieldsToUpdate }));
+      const res = await collection.updateOne({ _id: idStr }, { $set: fieldsToUpdate });
       if (res.matchedCount === 0) {
         // Document does not exist remotely, insert it
-        await withRetry(() => collection.insertOne(serialized));
+        await collection.insertOne(serialized);
       }
       doc._isNew = false;
     }

@@ -18,7 +18,7 @@ const StatusSchema = z.object({ status: z.enum(['OPEN', 'IN_PROGRESS', 'WAITING_
 @UseGuards(AccountVerifiedGuard)
 export class CustomerSupportController {
   constructor(private readonly rateLimit: RateLimitService) {}
-  @Get() async list(@Req() req: Request) { await connectToDatabase(); return { tickets: await SupportTicket.find({ userId: req.authUser!.userId }).sort({ createdAt: -1 }).lean() }; }
+  @Get() async list(@Req() req: Request) { await connectToDatabase(); return { tickets: await SupportTicket.find({ userId: req.authUser!.userId }).sort({ createdAt: -1 }).limit(100).lean() }; }
   @Post() async create(@Req() req: Request, @Body() body: any, @Res({ passthrough: true }) res: Response) {
     const limited = this.rateLimit.check('ticket_create', req.authUser!.userId); if (!limited.allowed) return this.fail(res, 429, { error: 'Too many tickets submitted. Please wait before creating another.' });
     const parsed = SupportTicketSchema.safeParse(body); if (!parsed.success) return this.fail(res, 400, { error: getZodErrorMessage(parsed.error) });

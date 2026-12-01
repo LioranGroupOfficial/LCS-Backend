@@ -93,15 +93,16 @@ export async function processMonthlyBillingInvoices(
   for (const customer of customers) {
     try {
       // Check if invoice already generated for this customer & exact period unless forceGenerate is enabled
-      if (!options.forceGenerate) {
-        const existing = await Invoice.findOne({
-          customerId: customer._id,
-          'billingPeriod.start': period.start,
-          'billingPeriod.end': period.end,
-        });
-        if (existing) {
-          continue;
-        }
+      // Billing is idempotent by customer and exact period. The legacy
+      // forceGenerate flag is intentionally ignored so an admin retry cannot
+      // create a second charge for the same usage window.
+      const existing = await Invoice.findOne({
+        customerId: customer._id,
+        'billingPeriod.start': period.start,
+        'billingPeriod.end': period.end,
+      });
+      if (existing) {
+        continue;
       }
 
       const invoice = await generateMonthlyInvoice(customer._id, period);
@@ -168,8 +169,7 @@ export async function processMonthlyBillingInvoices(
         }
       }
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : 'Unknown billing generation error';
-      result.errors.push({ customerId: customer._id.toString(), error: errMsg });
+      result.errors.push({ customerId: customer._id.toString(), error: 'Billing generation failed for this customer.' });
     }
   }
 
@@ -177,7 +177,7 @@ export async function processMonthlyBillingInvoices(
   const overdueInvoices = await Invoice.find({
     status: 'OPEN',
     dueDate: { $lt: now },
-  });
+  }).limit(1000);
 
   for (const inv of overdueInvoices) {
     inv.status = 'OVERDUE';

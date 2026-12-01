@@ -40,6 +40,8 @@ export interface IInvoice extends Document {
   paymentTransactionReference?: string;
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
+  checkoutLockId?: string;
+  checkoutLockAt?: Date;
   notes?: string;
   metadata?: Record<string, unknown>;
   createdAt: Date;
@@ -103,6 +105,8 @@ const InvoiceSchema = new Schema<IInvoice>(
     paymentTransactionReference: { type: String },
     razorpayOrderId: { type: String },
     razorpayPaymentId: { type: String },
+    checkoutLockId: { type: String },
+    checkoutLockAt: { type: Date },
     notes: { type: String },
     metadata: { type: Schema.Types.Mixed },
   },

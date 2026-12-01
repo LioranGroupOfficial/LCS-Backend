@@ -16,7 +16,7 @@ export class AdminInstancesController {
   @Get()
   async list() {
     await connectToDatabase();
-    return { success: true, instances: await ManagedDatabase.find().populate('customerId', 'email profile').sort({ createdAt: -1 }).lean() };
+    return { success: true, instances: await ManagedDatabase.find().populate('customerId', 'email profile').sort({ createdAt: -1 }).limit(500).lean() };
   }
 
   @Post(':id/suspend')

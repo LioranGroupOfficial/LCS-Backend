@@ -16,7 +16,7 @@ export class CustomerLegalController {
     const user = await User.findById(userId);
     if (!user) return this.status(res, 404, { error: 'User not found.' });
     const policyIds = (body as { policyIds?: unknown })?.policyIds;
-    if (!Array.isArray(policyIds) || policyIds.length === 0 || policyIds.some((id) => typeof id !== 'string')) return this.status(res, 400, { error: 'Policy IDs are required.' });
+    if (!Array.isArray(policyIds) || policyIds.length === 0 || policyIds.length > 20 || policyIds.some((id) => typeof id !== 'string' || id.length > 128) || new Set(policyIds).size !== policyIds.length) return this.status(res, 400, { error: 'Policy IDs are required and must be unique.' });
     const policies = await PolicyDocument.find({ _id: { $in: policyIds }, active: true });
     if (policies.length !== policyIds.length) return this.status(res, 400, { error: 'One or more policies are invalid or no longer active.' });
     const ip = req.get('x-forwarded-for')?.split(',')[0]?.trim();

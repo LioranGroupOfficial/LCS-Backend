@@ -40,6 +40,7 @@ export interface IUser extends Document {
   razorpayCustomerId?: string;
   isActive: boolean;
   sessionVersion: number;
+  passwordResetClaimId?: string;
   lastLoginAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -115,6 +116,7 @@ const UserSchema = new Schema<IUser>(
     },
     isActive: { type: Boolean, default: true },
     sessionVersion: { type: Number, default: 0 },
+    passwordResetClaimId: { type: String },
     lastLoginAt: { type: Date },
   },
   { timestamps: true }

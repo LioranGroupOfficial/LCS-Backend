@@ -10,10 +10,13 @@ async function bootstrap() {
   app.useLogger(logger);
   app.enableShutdownHooks();
 
+  const config = app.get(ConfigService);
+
   // The deployed service is expected behind one managed ingress/proxy hop.
   // This must be changed if the production topology adds or removes a hop.
   const httpServer = app.getHttpAdapter().getInstance();
-  httpServer.set('trust proxy', 1);
+  httpServer.disable('x-powered-by');
+  httpServer.set('trust proxy', config.get<number>('trustProxyHops', 1));
   // Bound parser memory and give stalled requests a deterministic outcome.
   httpServer.use(express.json({ limit: '64kb', verify: (req: any, _res, buffer) => { req.rawBody = Buffer.from(buffer); } }));
   httpServer.use(express.urlencoded({ extended: false, limit: '16kb' }));
@@ -28,7 +31,6 @@ async function bootstrap() {
     next();
   });
 
-  const config = app.get(ConfigService);
   const appUrl = config.get<string>('appUrl');
   const nodeEnv = config.get<string>('nodeEnv');
   const allowedOrigins = [
@@ -55,6 +57,6 @@ async function bootstrap() {
     return next(error);
   });
 
-  await app.listen(config.get<number>('port', 3000), '0.0.0.0');
+  await app.listen(config.get<number>('port', 5000), '0.0.0.0');
 }
 void bootstrap();

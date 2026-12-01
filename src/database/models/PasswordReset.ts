@@ -6,6 +6,8 @@ export interface IPasswordReset extends Document {
   tokenHash: string;
   expiresAt: Date;
   usedAt?: Date;
+  processingId?: string;
+  processingAt?: Date;
 }
 
 const PasswordResetSchema = new Schema<IPasswordReset>(
@@ -19,6 +21,8 @@ const PasswordResetSchema = new Schema<IPasswordReset>(
     tokenHash: { type: String, required: true, index: true },
     expiresAt: { type: Date, required: true },
     usedAt: { type: Date },
+    processingId: { type: String, index: true },
+    processingAt: { type: Date },
   },
   { timestamps: false }
 );

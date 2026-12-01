@@ -18,7 +18,7 @@ export class CouponsController {
 @UseGuards(SessionAuthGuard, RolesGuard)
 @Roles('admin')
 export class AdminCouponsController {
-  @Get() async list() { await connectToDatabase(); return { success: true, coupons: await Coupon.find().sort({ createdAt: -1 }).lean() }; }
+  @Get() async list() { await connectToDatabase(); return { success: true, coupons: await Coupon.find().sort({ createdAt: -1 }).limit(200).lean() }; }
   @Post() async create(@Req() req: Request, @Body() body: any, @Res({ passthrough: true }) res: Response) {
     const code = String(body?.code || '').trim().toUpperCase(); if (!/^[A-Z0-9_-]{2,30}$/.test(code)) return this.fail(res, 400, { error: 'Coupon code must be 2-30 uppercase alphanumeric characters or dashes/underscores' });
     const discount = parseInt(body?.discountPercentage, 10); if (!Number.isInteger(discount) || discount < 1 || discount > 100) return this.fail(res, 400, { error: 'Discount percentage must be an integer between 1 and 100' });

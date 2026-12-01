@@ -345,7 +345,7 @@ export async function getAllCustomersLiveUsage(referenceDate: Date = new Date())
   await connectToDatabase();
   const period = getCurrentMonthPeriod(referenceDate);
 
-  const customers = await User.find({ role: 'customer' }).sort({ createdAt: -1 }).lean();
+  const customers = await User.find({ role: 'customer' }).sort({ createdAt: -1 }).limit(500).lean();
   const summaries: CustomerLiveUsageSummary[] = [];
 
   for (const customer of customers) {

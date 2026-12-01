@@ -21,7 +21,7 @@ export class AdminDatabasesController {
     if (query.status && query.status !== 'ALL') filter.status = query.status.toUpperCase();
     if (query.plan && query.plan !== 'ALL') filter.planId = query.plan.toLowerCase();
     if (query.customerId) filter.customerId = query.customerId;
-    let instances = await ManagedDatabase.find(filter).populate('customerId', 'email profile').sort({ createdAt: -1 }).lean<any[]>();
+    let instances = await ManagedDatabase.find(filter).populate('customerId', 'email profile').sort({ createdAt: -1 }).limit(500).lean<any[]>();
     if (query.q) { const q = query.q.toLowerCase(); instances = instances.filter((i) => [i.name, i.host, i._id?.toString(), i.customerId?.email, i.customerId?.profile?.fullName].some((v) => String(v || '').toLowerCase().includes(q))); }
     return { success: true, databases: instances.map((i) => ({ _id: i._id.toString(), name: i.name, host: i.host, port: i.port, status: i.status, planId: i.planId, planName: i.planName || (i.planId === 'dedicated' ? 'Dedicated' : 'Shared'), hourlyRatePaise: i.hourlyRatePaise || 100, backupEnabled: Boolean(i.backupEnabled), backupMonthlyPaise: i.backupMonthlyPaise || 0, billingStartedAt: i.billingStartedAt || null, billingStoppedAt: i.billingStoppedAt || null, databaseUsersCount: (i.databaseUsers || []).length, customer: i.customerId ? { _id: i.customerId._id.toString(), email: i.customerId.email, fullName: i.customerId.profile?.fullName || '' } : null, createdAt: i.createdAt, updatedAt: i.updatedAt })), total: instances.length };
   }

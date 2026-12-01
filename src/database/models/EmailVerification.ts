@@ -7,6 +7,7 @@ export interface IEmailVerification extends Document {
   expiresAt: Date;
   attemptCount: number;
   lastSentAt: Date;
+  usedAt?: Date;
 }
 
 const EmailVerificationSchema = new Schema<IEmailVerification>(
@@ -22,6 +23,7 @@ const EmailVerificationSchema = new Schema<IEmailVerification>(
     expiresAt: { type: Date, required: true },
     attemptCount: { type: Number, default: 0 },
     lastSentAt: { type: Date, default: () => new Date() },
+    usedAt: { type: Date },
   },
   { timestamps: false }
 );

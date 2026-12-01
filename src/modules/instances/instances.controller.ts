@@ -25,7 +25,7 @@ export class InstancesController {
   @Get()
   async list(@Req() req: Request) {
     await connectToDatabase();
-    const instances = await ManagedDatabase.find({ $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }], status: { $ne: 'TERMINATED' } }).sort({ createdAt: -1 }).lean();
+    const instances = await ManagedDatabase.find({ $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }], status: { $ne: 'TERMINATED' } }).sort({ createdAt: -1 }).limit(100).lean();
     const period = getCurrentMonthPeriod();
     return { instances: instances.map((inst) => {
       const plan = PLANS[inst.planId] || { name: inst.planId, hourlyRatePaise: inst.hourlyRatePaise || 100 };

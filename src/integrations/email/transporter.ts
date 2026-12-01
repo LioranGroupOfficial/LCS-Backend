@@ -5,7 +5,7 @@ const isDev = process.env.NODE_ENV !== 'production';
 
 let cachedTransporter: Transporter | null = null;
 
-function buildTransportOptions(port: number, secure: boolean) {
+function buildTransportOptions() {
   const host = process.env.SMTP_HOST || 'smtp.hostinger.com';
   const user = process.env.SMTP_USER;
   const rawPass = process.env.SMTP_PASS || '';
@@ -13,8 +13,9 @@ function buildTransportOptions(port: number, secure: boolean) {
 
   return {
     host,
-    port,
-    secure,
+    port: 587,
+    secure: false,
+    requireTLS: true,
     pool: true,
     maxConnections: 5,
     maxMessages: 100,
@@ -23,14 +24,14 @@ function buildTransportOptions(port: number, secure: boolean) {
     greetingTimeout: 10000,
     socketTimeout: 20000,
     tls: {
-      rejectUnauthorized: process.env.NODE_ENV === 'production',
+      rejectUnauthorized: true,
       minVersion: 'TLSv1.2' as const,
     },
   };
 }
 
-function createTransporter(forceFallback = false): Transporter | null {
-  if (cachedTransporter && !forceFallback) {
+function createTransporter(): Transporter | null {
+  if (cachedTransporter) {
     return cachedTransporter;
   }
 
@@ -47,21 +48,11 @@ function createTransporter(forceFallback = false): Transporter | null {
     throw new Error('SMTP credentials not configured. Set SMTP_HOST, SMTP_USER, and SMTP_PASS.');
   }
 
-  const configuredPort = Number(process.env.SMTP_PORT || 465);
-
-  let port = configuredPort;
-  // Port 465 is STRICT SSL/TLS (secure: true).
-  // Port 587 / 25 is STARTTLS (secure: false). Never set secure: true on port 587 as it causes "wrong version number" SSL error.
-  let secure = port === 465;
-
-  if (forceFallback) {
-    // If port 465 failed, fall back to port 587 STARTTLS. If 587 failed, fall back to 465 SSL.
-    port = configuredPort === 465 ? 587 : 465;
-    secure = port === 465;
-    console.info(`[Email] Switching to alternate SMTP port ${port} (secure: ${secure})...`);
+  if (process.env.SMTP_PORT && process.env.SMTP_PORT !== '587') {
+    throw new Error('SMTP_PORT must be 587 with STARTTLS enabled');
   }
 
-  const transporter = nodemailer.createTransport(buildTransportOptions(port, secure));
+  const transporter = nodemailer.createTransport(buildTransportOptions());
   cachedTransporter = transporter;
   return transporter;
 }
@@ -78,10 +69,10 @@ export interface SendEmailParams {
 
 export async function sendEmail(params: SendEmailParams): Promise<void> {
   const { to, subject, html, text } = params;
-  const transporter = createTransporter(false);
+  const transporter = createTransporter();
 
   if (!transporter) {
-    console.info(`\n📧 [DEV EMAIL CONSOLE]\nTo: ${to}\nSubject: ${subject}\n---\n${text || 'HTML content'}\n---\n`);
+    console.info(`[Email] SMTP is not configured; suppressed development email subject=${JSON.stringify(subject)}`);
     return;
   }
 
@@ -95,19 +86,20 @@ export async function sendEmail(params: SendEmailParams): Promise<void> {
 
   try {
     const info = await transporter.sendMail(mailOptions);
-    console.info(`[Email Sent] MessageId: ${info.messageId} To: ${to}`);
+    console.info(`[Email Sent] MessageId: ${info.messageId}`);
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
-    console.warn(`[Email Attempt 1 Failed]: ${errorMsg}. Retrying with alternate secure port fallback...`);
+    console.warn(`[Email Attempt 1 Failed]: ${errorMsg}. Retrying once over configured STARTTLS transport.`);
 
-    // Invalidate cached transport and retry with fallback port configuration
+    // Recreate the same STARTTLS transport once; never downgrade to implicit TLS
+    // on port 465 or send an unencrypted message.
     cachedTransporter = null;
-    const retryTransporter = createTransporter(true);
+    const retryTransporter = createTransporter();
 
     if (retryTransporter) {
       try {
         const retryInfo = await retryTransporter.sendMail(mailOptions);
-        console.info(`[Email Retry Succeeded] MessageId: ${retryInfo.messageId} To: ${to}`);
+        console.info(`[Email Retry Succeeded] MessageId: ${retryInfo.messageId}`);
         return;
       } catch (retryErr: unknown) {
         const retryErrMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
@@ -119,7 +111,7 @@ export async function sendEmail(params: SendEmailParams): Promise<void> {
     }
 
     if (isDev) {
-      console.info(`📧 [DEV EMAIL FALLBACK]\nTo: ${to}\nSubject: ${subject}\n---\n${text || 'HTML content'}\n---\n`);
+      console.info(`[Email] Development delivery suppressed after SMTP failure subject=${JSON.stringify(subject)}`);
       return;
     }
     throw err;

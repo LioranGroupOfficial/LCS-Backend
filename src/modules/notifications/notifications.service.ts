@@ -21,7 +21,7 @@ export async function createNotification(params: CreateNotificationParams): Prom
       link: params.link,
     });
   } catch (err) {
-    console.error('[Notifications] Failed to create notification:', err);
+    console.error('[Notifications] Failed to create notification');
   }
 }
 

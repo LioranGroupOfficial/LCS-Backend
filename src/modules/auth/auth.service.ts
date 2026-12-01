@@ -18,7 +18,7 @@ import type { SessionData } from './session.service';
 const OTP_EXPIRY_MINUTES = 10;
 const OTP_MAX_ATTEMPTS = 5;
 const OTP_RESEND_COOLDOWN_SECONDS = 60;
-const RESET_TOKEN_EXPIRY_HOURS = 1;
+const RESET_TOKEN_EXPIRY_MINUTES = 15;
 
 // ─── SIGNUP ──────────────────────────────────────────────────────────────────
 
@@ -178,6 +178,7 @@ export async function _sendVerificationOTP(userId: string, email: string): Promi
       expiresAt,
       attemptCount: 0,
       lastSentAt: new Date(),
+      $unset: { usedAt: 1 },
     },
     { upsert: true, returnDocument: 'after' }
   );
@@ -231,6 +232,24 @@ export async function verifyEmailOTP(
         ? `Incorrect code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
         : 'Maximum attempts exceeded. Please request a new verification code.',
     };
+  }
+
+  // Claim the code atomically before changing the user. This prevents two
+  // concurrent requests from both accepting the same OTP before the record is
+  // deleted below.
+  const claimed = await EmailVerification.findOneAndUpdate(
+    {
+      _id: record._id,
+      otpHash,
+      expiresAt: { $gt: new Date() },
+      attemptCount: { $lt: OTP_MAX_ATTEMPTS },
+      usedAt: { $exists: false },
+    },
+    { $set: { usedAt: new Date() } },
+    { returnDocument: 'after' },
+  );
+  if (!claimed) {
+    return { success: false, message: 'This verification code is invalid or has already been used.' };
   }
 
   // Mark email as verified
@@ -312,7 +331,7 @@ export async function requestPasswordReset(
   if (user) {
     const token = generateSecureToken(32);
     const tokenHash = sha256(token);
-    const expiresAt = new Date(Date.now() + RESET_TOKEN_EXPIRY_HOURS * 60 * 60 * 1000);
+    const expiresAt = new Date(Date.now() + RESET_TOKEN_EXPIRY_MINUTES * 60 * 1000);
 
     // Invalidate old tokens (keep record for audit)
     await PasswordReset.deleteMany({ userId: user._id });
@@ -347,10 +366,13 @@ export async function resetPassword(
   await connectToDatabase();
 
   const tokenHash = sha256(token);
+  const now = new Date();
+  const staleClaimAt = new Date(now.getTime() - 5 * 60 * 1000);
   const resetRecord = await PasswordReset.findOne({
     tokenHash,
     usedAt: { $exists: false },
-    expiresAt: { $gt: new Date() },
+    expiresAt: { $gt: now },
+    $or: [{ processingAt: { $exists: false } }, { processingAt: { $lt: staleClaimAt } }],
   });
 
   if (!resetRecord) {
@@ -360,16 +382,66 @@ export async function resetPassword(
     };
   }
 
+  // If a previous process wrote the password but crashed before consuming the
+  // token, finish the consume step without hashing or changing the password a
+  // second time. This is the recovery marker used in lieu of a DB transaction.
+  if (resetRecord.processingId) {
+    const markedUser = await User.findById(resetRecord.userId);
+    if (markedUser?.passwordResetClaimId === resetRecord.processingId) {
+      const recovered = await PasswordReset.updateOne(
+        { _id: resetRecord._id, processingId: resetRecord.processingId, usedAt: { $exists: false } },
+        { $set: { usedAt: now }, $unset: { processingId: 1, processingAt: 1 } },
+      );
+      if (recovered.matchedCount === 1) {
+        await User.updateOne({ _id: markedUser._id, passwordResetClaimId: resetRecord.processingId }, { $unset: { passwordResetClaimId: 1 } });
+        return { success: true, message: 'Password reset successfully.' };
+      }
+    }
+  }
+
+  const processingId = generateSecureToken(16);
+  const claimed = await PasswordReset.updateOne(
+    {
+      _id: resetRecord._id,
+      tokenHash,
+      usedAt: { $exists: false },
+      expiresAt: { $gt: now },
+      $or: [{ processingAt: { $exists: false } }, { processingAt: { $lt: staleClaimAt } }],
+    },
+    { $set: { processingId, processingAt: now } },
+  );
+  if (claimed.matchedCount !== 1) {
+    return { success: false, message: 'This reset link is invalid or has expired. Please request a new one.' };
+  }
+
   const user = await User.findById(resetRecord.userId);
   if (!user) {
+    await PasswordReset.updateOne({ _id: resetRecord._id, processingId }, { $set: { usedAt: now }, $unset: { processingId: 1, processingAt: 1 } });
     return { success: false, message: 'User not found.' };
   }
 
-  const passwordHash = await hashPassword(newPassword);
-  await User.findByIdAndUpdate(user._id, { $set: { passwordHash }, $inc: { sessionVersion: 1 } });
+  let passwordUpdated = false;
+  try {
+    const passwordHash = await hashPassword(newPassword);
+    const userUpdate = await User.updateOne({ _id: user._id }, { $set: { passwordHash, passwordResetClaimId: processingId }, $inc: { sessionVersion: 1 } });
+    if (userUpdate.matchedCount !== 1) throw new Error('PASSWORD_RESET_USER_UPDATE_FAILED');
+    passwordUpdated = true;
 
-  // Mark token as used
-  await PasswordReset.findByIdAndUpdate(resetRecord._id, { usedAt: new Date() });
+    // Consume the token only after the password write succeeds. A stale
+    // processing claim can be reclaimed after a crash; concurrent callers
+    // cannot both claim the same token.
+    const consumed = await PasswordReset.updateOne(
+      { _id: resetRecord._id, processingId, usedAt: { $exists: false } },
+      { $set: { usedAt: new Date() }, $unset: { processingId: 1, processingAt: 1 } },
+    );
+    if (consumed.matchedCount !== 1) throw new Error('PASSWORD_RESET_TOKEN_CONSUME_FAILED');
+    await User.updateOne({ _id: user._id, passwordResetClaimId: processingId }, { $unset: { passwordResetClaimId: 1 } });
+  } catch (error) {
+    if (!passwordUpdated) {
+      await PasswordReset.updateOne({ _id: resetRecord._id, processingId, usedAt: { $exists: false } }, { $unset: { processingId: 1, processingAt: 1 } });
+    }
+    throw error;
+  }
 
   await sendEmail({
     to: user.email,

@@ -61,6 +61,10 @@ export class AccountVerificationPaymentService {
     if (record.userId.toString() !== input.userId) {
       return { settled: false, reason: 'PAYMENT_OWNER_MISMATCH' };
     }
+    const paymentReuse = await Payment.findOne({ razorpayPaymentId: input.paymentId, _id: { $ne: record._id } }).lean();
+    if (paymentReuse) {
+      return { settled: false, reason: 'PAYMENT_ALREADY_USED_FOR_DIFFERENT_PAYMENT' };
+    }
     if (record.status === 'PAID') {
       return record.razorpayPaymentId === input.paymentId
         ? this.activateUser(input, true)

@@ -27,7 +27,7 @@ export class AdminBillingController {
   }
 
   @Get('invoices')
-  async list(@Query() query: Record<string, string>) { await connectToDatabase(); const filter: any = {}; if (query.status) filter.status = query.status; if (query.customerId) filter.customerId = query.customerId; if (query.search) filter.$or = [{ invoiceNumber: { $regex: query.search, $options: 'i' } }, { customerName: { $regex: query.search, $options: 'i' } }, { customerEmail: { $regex: query.search, $options: 'i' } }]; return { success: true, invoices: await Invoice.find(filter).sort({ createdAt: -1 }).lean() }; }
+  async list(@Query() query: Record<string, string>) { await connectToDatabase(); const filter: any = {}; if (query.status) filter.status = query.status; if (query.customerId) filter.customerId = query.customerId; if (query.search) filter.$or = [{ invoiceNumber: { $regex: query.search.slice(0, 100), $options: 'i' } }, { customerName: { $regex: query.search.slice(0, 100), $options: 'i' } }, { customerEmail: { $regex: query.search.slice(0, 100), $options: 'i' } }]; return { success: true, invoices: await Invoice.find(filter).sort({ createdAt: -1 }).limit(500).lean() }; }
   @Get('usage') async usage() { return { success: true, usage: await this.billing.getAllCustomersLiveUsage() }; }
   @Post('invoices/:id/mark-paid') async markPaid(@Param('id') id: string, @Req() req: Request, @Body() body: any) { return this.invoices.markPaid(id, req.authUser!.userId, body?.reference); }
   @Post('invoices/:id/void') async void(@Param('id') id: string, @Req() req: Request, @Body() body: any) { return this.invoices.voidInvoice(id, req.authUser!.userId, body?.reason); }

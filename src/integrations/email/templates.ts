@@ -1,5 +1,14 @@
 const APP_URL = process.env.APP_URL || 'https://app.liorandb.com';
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /**
  * Base layout for all transactional and notification emails.
  * Strictly adheres to the light-mode paper-and-ink design system from DESIGN.md:
@@ -102,7 +111,7 @@ export function baseLayout(content: string, previewText = 'LioranDB Notification
 <body bgcolor="#FAFAFA" style="margin: 0; padding: 0; background-color: #FAFAFA; color: #111111; font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
   <!-- Preview Text -->
   <div style="display: none; max-height: 0px; overflow: hidden; font-size: 1px; line-height: 1px; color: #FAFAFA;">
-    ${previewText}
+    ${escapeHtml(previewText)}
   </div>
 
   <!-- Full Width Background Table -->
@@ -148,7 +157,7 @@ export function baseLayout(content: string, previewText = 'LioranDB Notification
                       &copy; ${new Date().getFullYear()} LioranDB. All rights reserved.
                     </p>
                     <p style="margin: 0 0 8px 0; font-size: 12px; color: #666666;">
-                      <a href="${APP_URL}" style="color: #111111; text-decoration: underline; font-weight: 500;">app.liorandb.com</a> &nbsp;&bull;&nbsp; <a href="https://liorandb.com" style="color: #111111; text-decoration: underline; font-weight: 500;">liorandb.com</a>
+                      <a href="${escapeHtml(APP_URL)}" style="color: #111111; text-decoration: underline; font-weight: 500;">app.liorandb.com</a> &nbsp;&bull;&nbsp; <a href="https://liorandb.com" style="color: #111111; text-decoration: underline; font-weight: 500;">liorandb.com</a>
                     </p>
                     <p style="margin: 0; font-size: 11px; color: #999999;">
                       This is an automated system message. Please do not reply directly to this email.
@@ -175,8 +184,8 @@ function renderPrimaryButton(url: string, label: string): string {
     <table border="0" cellpadding="0" cellspacing="0" style="margin: 24px 0 16px 0;">
       <tr>
         <td align="center" style="border-radius: 7px; background-color: #000000;">
-          <a href="${url}" target="_blank" class="email-btn" style="display: inline-block; padding: 11px 22px; font-size: 14px; font-weight: 600; color: #FFFFFF; text-decoration: none; border-radius: 7px; background-color: #000000; border: 2px solid #000000; font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; letter-spacing: -0.01em;">
-            ${label}
+          <a href="${escapeHtml(url)}" target="_blank" class="email-btn" style="display: inline-block; padding: 11px 22px; font-size: 14px; font-weight: 600; color: #FFFFFF; text-decoration: none; border-radius: 7px; background-color: #000000; border: 2px solid #000000; font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; letter-spacing: -0.01em;">
+            ${escapeHtml(label)}
           </a>
         </td>
       </tr>
@@ -193,7 +202,7 @@ function renderCallout(textHtml: string, title?: string): string {
     <table border="0" cellpadding="0" cellspacing="0" width="100%" class="email-callout" style="margin: 20px 0; background-color: #F4F4F4; border-left: 3px solid #111111; border-top: 1px solid #E8E8E8; border-right: 1px solid #E8E8E8; border-bottom: 1px solid #E8E8E8; border-radius: 0 7px 7px 0;">
       <tr>
         <td style="padding: 13px 16px; font-size: 13px; line-height: 1.5; color: #333333;">
-          ${title ? `<div style="font-weight: 700; color: #111111; margin-bottom: 4px; font-size: 11px; letter-spacing: 0.7px; text-transform: uppercase; font-family: 'JetBrains Mono', Consolas, monospace;">${title}</div>` : ''}
+          ${title ? `<div style="font-weight: 700; color: #111111; margin-bottom: 4px; font-size: 11px; letter-spacing: 0.7px; text-transform: uppercase; font-family: 'JetBrains Mono', Consolas, monospace;">${escapeHtml(title)}</div>` : ''}
           ${textHtml}
         </td>
       </tr>
@@ -209,8 +218,8 @@ function renderDetailsTable(rows: { label: string; value: string; mono?: boolean
     .map(
       (r, i) => `
     <tr>
-      <td style="padding: 9px 0; font-size: 13px; color: #666666; ${i < rows.length - 1 ? 'border-bottom: 1px solid #E8E8E8;' : ''}">${r.label}:</td>
-      <td align="right" style="padding: 9px 0; font-size: 13px; color: #000000; font-weight: 600; ${r.mono ? "font-family: 'JetBrains Mono', Consolas, monospace;" : ''} ${i < rows.length - 1 ? 'border-bottom: 1px solid #E8E8E8;' : ''}">${r.value}</td>
+      <td style="padding: 9px 0; font-size: 13px; color: #666666; ${i < rows.length - 1 ? 'border-bottom: 1px solid #E8E8E8;' : ''}">${escapeHtml(r.label)}:</td>
+      <td align="right" style="padding: 9px 0; font-size: 13px; color: #000000; font-weight: 600; ${r.mono ? "font-family: 'JetBrains Mono', Consolas, monospace;" : ''} ${i < rows.length - 1 ? 'border-bottom: 1px solid #E8E8E8;' : ''}">${escapeHtml(r.value)}</td>
     </tr>
   `
     )
@@ -278,13 +287,13 @@ export function passwordResetTemplate(resetUrl: string): string {
     ${renderPrimaryButton(resetUrl, 'Reset Password &rarr;')}
 
     ${renderCallout(
-      'This password reset link expires in 1 hour. If you did not make this request, your account remains secure and no action is required.',
+      'This password reset link expires in 15 minutes. If you did not make this request, your account remains secure and no action is required.',
       'SECURITY NOTICE'
     )}
 
     <p style="margin: 20px 0 0 0; font-size: 12px; color: #666666; word-break: break-all;">
       Or paste this URL in your browser:<br />
-      <a href="${resetUrl}" style="color: #111111; text-decoration: underline; font-family: 'JetBrains Mono', Consolas, monospace; font-size: 12px;">${resetUrl}</a>
+      <a href="${escapeHtml(resetUrl)}" style="color: #111111; text-decoration: underline; font-family: 'JetBrains Mono', Consolas, monospace; font-size: 12px;">${escapeHtml(resetUrl)}</a>
     </p>
   `,
     'Reset your LioranDB account password'
@@ -316,7 +325,7 @@ export function applicationReceivedTemplate(applicantName: string, applicationId
       Hosting Application Received
     </h1>
     <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.6; color: #333333;">
-      Hi ${applicantName},
+      Hi ${escapeHtml(applicantName)},
     </p>
     <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #333333;">
       We have received your LioranDB Managed Hosting application. Our engineering and architecture team will review your deployment requirements.
@@ -339,7 +348,7 @@ export function applicationApprovedTemplate(applicantName: string): string {
       Application Approved
     </h1>
     <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.6; color: #333333;">
-      Hi ${applicantName},
+      Hi ${escapeHtml(applicantName)},
     </p>
     <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #333333;">
       Great news! Your LioranDB Managed Hosting application has been reviewed and approved.
@@ -363,14 +372,14 @@ export function applicationRejectedTemplate(applicantName: string, reason: strin
       Application Status Update
     </h1>
     <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.6; color: #333333;">
-      Hi ${applicantName},
+      Hi ${escapeHtml(applicantName)},
     </p>
     <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #333333;">
       Thank you for your interest in LioranDB Managed Hosting. After review, we are unable to approve your application at this time.
     </p>
 
     ${renderCallout(
-      `<strong>Feedback from review team:</strong><br /><span style="font-family: 'JetBrains Mono', Consolas, monospace; font-size: 13px;">${reason}</span>`,
+      `<strong>Feedback from review team:</strong><br /><span style="font-family: 'JetBrains Mono', Consolas, monospace; font-size: 13px;">${escapeHtml(reason)}</span>`,
       'REVIEW DECISION'
     )}
 
@@ -391,7 +400,7 @@ export function termsCompletedTemplate(applicantName: string): string {
       Agreements Accepted
     </h1>
     <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.6; color: #333333;">
-      Hi ${applicantName},
+      Hi ${escapeHtml(applicantName)},
     </p>
     <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #333333;">
       You have successfully accepted the LioranDB Managed Hosting Service Agreements. Your cluster is now in the provisioning queue.
@@ -414,7 +423,7 @@ export function databaseProvisionedTemplate(
       Your Managed Database is Ready
     </h1>
     <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.6; color: #333333;">
-      Hi ${applicantName},
+      Hi ${escapeHtml(applicantName)},
     </p>
     <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #333333;">
       Your dedicated LioranDB database cluster has been provisioned and is online.
@@ -443,14 +452,14 @@ export function suspensionTemplate(applicantName: string, reason: string): strin
       Database Service Suspended
     </h1>
     <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.6; color: #333333;">
-      Hi ${applicantName},
+      Hi ${escapeHtml(applicantName)},
     </p>
     <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #333333;">
       Your LioranDB Managed Hosting service has been suspended.
     </p>
 
     ${renderCallout(
-      `<strong>Reason:</strong> ${reason}`,
+      `<strong>Reason:</strong> ${escapeHtml(reason)}`,
       'SUSPENSION NOTICE'
     )}
 
@@ -472,20 +481,20 @@ export function supportReplyTemplate(
       New Reply on Support Ticket
     </h1>
     <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.6; color: #333333;">
-      Hi ${customerName},
+      Hi ${escapeHtml(customerName)},
     </p>
     <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #333333;">
-      The LioranDB engineering support team has replied to your ticket: <strong style="color: #000000;">${ticketSubject}</strong>
+      The LioranDB engineering support team has replied to your ticket: <strong style="color: #000000;">${escapeHtml(ticketSubject)}</strong>
     </p>
 
     ${renderCallout(
-      replyBody,
+      escapeHtml(replyBody),
       'SUPPORT TEAM RESPONSE'
     )}
 
     ${renderPrimaryButton(ticketUrl, 'View Ticket &rarr;')}
   `,
-    `New reply: ${ticketSubject}`
+    `New reply: ${escapeHtml(ticketSubject)}`
   );
 }
 
@@ -505,7 +514,7 @@ export function paymentReceiptTemplate(params: PaymentReceiptParams): string {
       Payment Receipt
     </h1>
     <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #333333;">
-      Thank you! Your payment for invoice <strong style="color: #000000;">${invoiceNumber}</strong> has been processed successfully.
+      Thank you! Your payment for invoice <strong style="color: #000000;">${escapeHtml(invoiceNumber)}</strong> has been processed successfully.
     </p>
 
     ${renderDetailsTable([
@@ -522,7 +531,7 @@ export function paymentReceiptTemplate(params: PaymentReceiptParams): string {
 
     ${renderPrimaryButton(billingUrl || `${APP_URL}/billing`, 'View Billing & Invoices &rarr;')}
   `,
-    `Payment Receipt: ${invoiceNumber}`
+    `Payment Receipt: ${escapeHtml(invoiceNumber)}`
   );
 }
 
@@ -542,10 +551,10 @@ export function invoiceGeneratedTemplate(params: InvoiceGeneratedParams): string
       Usage Invoice Generated
     </h1>
     <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.6; color: #333333;">
-      Hello ${customerName},
+      Hello ${escapeHtml(customerName)},
     </p>
     <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #333333;">
-      Your monthly usage invoice <strong style="color: #000000;">${invoiceNumber}</strong> has been generated and is now due for payment.
+      Your monthly usage invoice <strong style="color: #000000;">${escapeHtml(invoiceNumber)}</strong> has been generated and is now due for payment.
     </p>
 
     ${renderDetailsTable([
@@ -561,7 +570,7 @@ export function invoiceGeneratedTemplate(params: InvoiceGeneratedParams): string
 
     ${renderPrimaryButton(billingUrl || `${APP_URL}/billing`, 'View & Pay Invoice &rarr;')}
   `,
-    `LioranDB Usage Invoice: ${invoiceNumber}`
+    `LioranDB Usage Invoice: ${escapeHtml(invoiceNumber)}`
   );
 }
 

@@ -8,13 +8,12 @@ import { SessionService } from './session.service';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { SessionAuthGuard, VerifiedEmailGuard, AccountVerifiedGuard, RolesGuard } from '../../common/guards/auth.guards';
-import { RateLimitService } from '../../common/guards/rate-limit.service';
 
 @Module({
   imports: [DatabaseModule, CommonModule, EmailIntegrationModule],
   controllers: [AuthController],
-  providers: [AuthAuthorizationService, PasswordService, SessionService, AuthService, SessionAuthGuard, VerifiedEmailGuard, AccountVerifiedGuard, RolesGuard, RateLimitService],
-  exports: [AuthAuthorizationService, PasswordService, SessionService, AuthService, SessionAuthGuard, VerifiedEmailGuard, AccountVerifiedGuard, RolesGuard, RateLimitService],
+  providers: [AuthAuthorizationService, PasswordService, SessionService, AuthService, SessionAuthGuard, VerifiedEmailGuard, AccountVerifiedGuard, RolesGuard],
+  exports: [AuthAuthorizationService, PasswordService, SessionService, AuthService, SessionAuthGuard, VerifiedEmailGuard, AccountVerifiedGuard, RolesGuard],
 })
 export class AuthModule {}
 

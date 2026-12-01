@@ -1,0 +1,13 @@
+.git
+.github
+.agents
+.codex
+node_modules
+dist
+coverage
+test
+docs
+.env
+.env.*
+!.env.example
+*.log

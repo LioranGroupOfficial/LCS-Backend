@@ -27,6 +27,24 @@ export function isCapturedAccountVerificationPayment(
   );
 }
 
+export function isCapturedPayment(
+  payment: RazorpayPaymentLike | null | undefined,
+  orderId: string,
+  amountPaise: number,
+  currency: string,
+): boolean {
+  return Boolean(
+    payment &&
+      payment.id &&
+      payment.order_id === orderId &&
+      Number.isInteger(payment.amount) &&
+      payment.amount === amountPaise &&
+      payment.currency === currency &&
+      payment.status === 'captured' &&
+      payment.captured !== false,
+  );
+}
+
 export function isAuthoritativeAccountVerificationRecord(payment: {
   type?: string;
   amountPaise?: number;

@@ -4,7 +4,7 @@ import { connectToDatabase, Invoice, Payment } from '../../database';
 import { verifyWebhookSignature } from '../../integrations/razorpay';
 import { createAuditLog } from '../../common/audit';
 import { AccountVerificationPaymentService } from '../payments/account-verification-payment.service';
-import { ACCOUNT_VERIFICATION_AMOUNT_PAISE, ACCOUNT_VERIFICATION_CURRENCY, isCapturedAccountVerificationPayment, isAuthoritativeAccountVerificationRecord } from '../payments/payment-policy';
+import { ACCOUNT_VERIFICATION_AMOUNT_PAISE, ACCOUNT_VERIFICATION_CURRENCY, isCapturedAccountVerificationPayment, isCapturedPayment, isAuthoritativeAccountVerificationRecord } from '../payments/payment-policy';
 
 @Controller('api/webhooks/razorpay')
 export class RazorpayWebhookController {
@@ -40,15 +40,21 @@ export class RazorpayWebhookController {
           }
           const settled = await this.settlement.settle({ orderId, paymentId, userId: payment.userId.toString() });
           if (!settled.settled) return res.status(400).json({ error: 'Webhook payment could not be settled' });
-          await createAuditLog({ userId: payment.userId.toString(), actorId: payment.userId.toString(), actorRole: 'system', action: 'ACCOUNT_VERIFICATION_WEBHOOK_RECEIVED', entityType: 'Payment', entityId: orderId, metadata: { orderId, paymentId, amountPaise: ACCOUNT_VERIFICATION_AMOUNT_PAISE, currency: ACCOUNT_VERIFICATION_CURRENCY, event: eventType } });
+          if (!settled.alreadySettled) {
+            await createAuditLog({ userId: payment.userId.toString(), actorId: payment.userId.toString(), actorRole: 'system', action: 'ACCOUNT_VERIFICATION_WEBHOOK_RECEIVED', entityType: 'Payment', entityId: orderId, metadata: { orderId, paymentId, amountPaise: ACCOUNT_VERIFICATION_AMOUNT_PAISE, currency: ACCOUNT_VERIFICATION_CURRENCY, event: eventType } });
+          }
         } else if (payment.type === 'invoice') {
           const invoice = payment.invoiceId ? await Invoice.findById(payment.invoiceId).lean() : null;
           const invoiceCurrency = invoice?.currency || 'INR';
-          if (!invoice || payment.userId.toString() !== invoice.customerId.toString() || payment.amountPaise !== invoice.totalPaise || payment.currency !== invoiceCurrency || paymentEntity.amount !== invoice.totalPaise || paymentEntity.currency !== invoiceCurrency) {
+          if (!invoice || payment.userId.toString() !== invoice.customerId.toString() || payment.amountPaise !== invoice.totalPaise || payment.currency !== invoiceCurrency || !isCapturedPayment(paymentEntity, orderId, invoice.totalPaise, invoiceCurrency)) {
             return res.status(400).json({ error: 'Webhook payment does not match the authoritative invoice' });
           }
+          if (payment.status === 'PAID' && payment.razorpayPaymentId && payment.razorpayPaymentId !== paymentId) {
+            return res.status(409).json({ error: 'Invoice is already settled with a different payment' });
+          }
+          const paymentUpdated = await Payment.updateOne({ _id: payment._id, status: { $in: ['PENDING', 'SUBMITTED'] }, invoiceId: invoice._id, userId: invoice.customerId, razorpayOrderId: orderId }, { $set: { status: 'PAID', razorpayPaymentId: paymentId, razorpaySignatureVerified: true, paidAt: new Date(), transactionReference: paymentId } });
+          if (paymentUpdated.matchedCount !== 1 && payment.status !== 'PAID') return res.status(409).json({ error: 'Webhook payment is already being reconciled' });
           const updated = await Invoice.updateOne({ _id: invoice._id, status: { $ne: 'PAID' } }, { $set: { status: 'PAID', paidAt: new Date(), paymentTransactionReference: paymentId, razorpayOrderId: orderId, razorpayPaymentId: paymentId } });
-          await Payment.updateOne({ _id: payment._id, status: { $ne: 'PAID' } }, { $set: { status: 'PAID', razorpayPaymentId: paymentId, razorpaySignatureVerified: true, paidAt: new Date() } });
           if (updated.matchedCount === 1) await createAuditLog({ userId: invoice.customerId.toString(), action: 'INVOICE_PAID_WEBHOOK', entityType: 'INVOICE', entityId: invoice._id.toString(), metadata: { orderId, paymentId, amountPaise: invoice.totalPaise } });
         }
       } else if (eventType === 'payment.failed') {

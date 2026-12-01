@@ -82,8 +82,16 @@ export class RolesGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const roles = this.reflector.getAllAndOverride<UserRole[]>(ROLES_KEY, [context.getHandler(), context.getClass()]);
-    if (!roles || roles.length === 0) return true;
-    const user = context.switchToHttp().getRequest<Request>().authUser;
+    const request = context.switchToHttp().getRequest<Request>();
+    if (!roles || roles.length === 0) {
+      // Administrative/system controllers must fail closed if a developer
+      // forgets to declare role metadata next to RolesGuard.
+      if (request.path.startsWith('/api/admin/') || request.path.startsWith('/api/system/')) {
+        throw new ForbiddenException({ error: 'Access denied', code: 'FORBIDDEN' });
+      }
+      return true;
+    }
+    const user = request.authUser;
     if (!user || !roles.includes(user.role)) {
       throw new ForbiddenException({ error: 'Access denied', code: 'FORBIDDEN' });
     }

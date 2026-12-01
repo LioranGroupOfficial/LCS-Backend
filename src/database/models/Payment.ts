@@ -82,6 +82,7 @@ PaymentSchema.index({ userId: 1, status: 1 });
 PaymentSchema.index({ userId: 1, type: 1, status: 1 });
 PaymentSchema.index({ invoiceId: 1, createdAt: -1 });
 PaymentSchema.index({ razorpayOrderId: 1 }, { unique: true, sparse: true });
+PaymentSchema.index({ razorpayPaymentId: 1 }, { unique: true, sparse: true });
 
 const Payment: Model<IPayment> = models.Payment || model<IPayment>('Payment', PaymentSchema);
 

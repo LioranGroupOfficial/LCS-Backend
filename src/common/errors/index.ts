@@ -115,23 +115,20 @@ export function createApiError(error: unknown): Response {
 
     if (category === 'validation' || code === DRIVER_ERROR_CODES.VALIDATION_FAILED) {
       return Response.json(
-        { error: 'ValidationError', message: driverErr.message, code: 'VALIDATION_FAILED' },
+        { error: 'ValidationError', message: 'The request could not be validated.', code: 'VALIDATION_FAILED' },
         { status: 400 }
       );
     }
 
-    console.error('[LioranDB Driver Error]', driverErr.toDiagnosticString?.() || driverErr.message);
+    console.error('[LioranDB Driver Error]', { code: driverErr.code, category: driverErr.category });
     return Response.json(
       { error: 'DatabaseError', message: 'A persistent database error occurred.', code: driverErr.code },
       { status: 500 }
     );
   }
 
-  const message =
-    process.env.NODE_ENV === 'development' && error instanceof Error
-      ? error.message
-      : 'An unexpected error occurred';
-  console.error('[API Error]', error);
+  const message = 'An unexpected error occurred';
+  console.error('[API Error]', { name: error instanceof Error ? error.name : 'unknown' });
   return Response.json({ error: message }, { status: 500 });
 }
 
@@ -147,7 +144,7 @@ export function createActionError(error: unknown): { error: string } {
       return { error: 'Database service is currently unavailable. Please try again.' };
     }
   }
-  console.error('[Action Error]', error);
+  console.error('[Action Error]', { name: error instanceof Error ? error.name : 'unknown' });
   return { error: 'An unexpected error occurred. Please try again.' };
 }
 
