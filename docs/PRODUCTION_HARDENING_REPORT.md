@@ -121,7 +121,7 @@ Key changes include:
 - Bounded global/local rate limiting with cleanup and shutdown handling.
 - Dedicated cron secret validation and generic failure responses.
 - Control-plane endpoint allowlisting and safe hosting-node serialization.
-- Studio handoff secret validation now accepts both canonical 32-byte base64url and existing 32-byte hexadecimal encoding.
+- Studio handoff secret validation is quote-aware and accepts 32-64 random bytes encoded as base64url or an existing 32-byte hexadecimal key; longer base64url values are reduced to the required 32-byte A256GCM key with SHA-256.
 - SMTP STARTTLS-only transporter and escaped HTML email rendering.
 - Safer error responses, redacted logs, correlation IDs, HSTS, request limits/timeouts, and stricter environment validation.
 - Bounded list queries and legal-input limits.
@@ -161,7 +161,7 @@ The CI workflow performs a production dependency audit in GitHub’s network env
 
 ## 10. Required environment and infrastructure
 
-Production must supply the variables documented in `.env.example`, including `LIORANDB_URI` or `MONGODB_URI`, `AUTH_SECRET` (at least 32 characters), 64-hex `CREDENTIAL_ENCRYPTION_KEY`, `APP_URL`, Razorpay keys/webhook secret, dedicated `CRON_SECRET`, SMTP host/user/password, and `SMTP_PORT=587`. `LIORANDB_STUDIO_HANDOFF_SECRET`, when enabled, must be either a canonical 43-character base64url or 64-character hexadecimal 32-byte key. Production must not enable the mock driver or HTTP fallback for remote LioranDB unless the deployment security review explicitly permits it.
+Production must supply the variables documented in `.env.example`, including `LIORANDB_URI` or `MONGODB_URI`, `AUTH_SECRET` (at least 32 characters), 64-hex `CREDENTIAL_ENCRYPTION_KEY`, `APP_URL`, Razorpay keys/webhook secret, dedicated `CRON_SECRET`, SMTP host/user/password, and `SMTP_PORT=587`. `LIORANDB_STUDIO_HANDOFF_SECRET`, when enabled, must be a quote-wrapped or unwrapped base64url value encoding 32-64 random bytes, or a 64-character hexadecimal 32-byte key. Production must not enable the mock driver or HTTP fallback for remote LioranDB unless the deployment security review explicitly permits it.
 
 The reverse proxy must preserve the configured `TRUST_PROXY_HOPS` topology, forward HTTPS correctly, and expose only the public application port. Caddy/VPS changes were not made.
 
@@ -185,7 +185,7 @@ npm run build
 
 Result: **passed** (`nest build`, exit code 0). The build passed after the final source changes.
 
-Container validation: **passed** for `linux/amd64` with image tag `liorandb/api:backend`. The image compiled the application, pruned development dependencies, and exported successfully. A temporary test-mode container with a synthetic 64-hex Studio handoff secret returned `200 {"status":"ok"}` from `/health/live`; it was stopped and removed afterward.
+Container validation: **passed** for `linux/amd64` with image tag `liorandb/api:backend`. The image compiled the application, pruned development dependencies, and exported successfully. A temporary test-mode container with a synthetic quoted 48-byte base64url Studio handoff secret returned `200 {"status":"ok"}` from `/health/live`; it was stopped and removed afterward.
 
 ## 13. Tests not executed
 
