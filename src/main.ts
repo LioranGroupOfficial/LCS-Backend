@@ -42,6 +42,7 @@ async function bootstrap() {
   app.enableCors({
     credentials: true,
     allowedHeaders: ['Accept', 'Content-Type', 'X-CSRF-Token', 'Idempotency-Key', 'Cache-Control', 'Pragma'],
+    exposedHeaders: ['X-CSRF-Token', 'X-Request-Id'],
     origin: (origin, callback) => {
       if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
       return callback(new Error('Origin not allowed'), false);

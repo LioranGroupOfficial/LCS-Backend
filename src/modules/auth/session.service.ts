@@ -23,6 +23,8 @@ export const SESSION_OPTIONS = {
   },
 };
 
+const CSRF_TOKEN_PATTERN = /^[A-Fa-f0-9]{64}$/;
+
 function getSessionOptions() {
   const domain = process.env.NODE_ENV === 'production' && process.env.SESSION_COOKIE_DOMAIN === '.liorandb.com'
     ? '.liorandb.com'
@@ -67,8 +69,9 @@ export class SessionService {
     session.destroy();
   }
 
-  ensureCsrfToken(res: Response): string {
-    const token = randomBytes(32).toString('hex');
+  ensureCsrfToken(req: Request, res: Response): string {
+    const existing = this.readCsrfCookie(req.headers.cookie || '');
+    const token = existing && CSRF_TOKEN_PATTERN.test(existing) ? existing : randomBytes(32).toString('hex');
     const domain = process.env.NODE_ENV === 'production' && process.env.SESSION_COOKIE_DOMAIN === '.liorandb.com'
       ? '.liorandb.com'
       : undefined;
@@ -80,6 +83,16 @@ export class SessionService {
       ...(domain ? { domain } : {}),
     });
     return token;
+  }
+
+  private readCsrfCookie(cookieHeader: string): string | undefined {
+    const match = cookieHeader.match(/(?:^|;\s*)liorandb_csrf=([^;]*)/);
+    if (!match) return undefined;
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return undefined;
+    }
   }
 }
 
