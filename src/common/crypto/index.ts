@@ -4,18 +4,27 @@ const ALGORITHM = 'aes-256-gcm';
 const KEY_LENGTH = 32;
 const IV_LENGTH = 12;
 
+function unquote(value: string): string {
+  const trimmed = value.trim();
+  return trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+    ? trimmed.slice(1, -1)
+    : trimmed;
+}
+
 function getEncryptionKey(): Buffer {
-  const key = process.env.CREDENTIAL_ENCRYPTION_KEY;
-  if (!key) {
+  const raw = process.env.CREDENTIAL_ENCRYPTION_KEY;
+  if (!raw) {
     throw new Error('CREDENTIAL_ENCRYPTION_KEY environment variable is not set');
   }
-  const buf = Buffer.from(key, 'hex');
-  if (buf.length !== KEY_LENGTH) {
-    throw new Error(
-      `CREDENTIAL_ENCRYPTION_KEY must be a ${KEY_LENGTH * 2} character hex string (${KEY_LENGTH} bytes)`
-    );
+  const key = unquote(raw);
+  if (/^[0-9a-fA-F]{64}$/.test(key)) return Buffer.from(key, 'hex');
+  if (/^[A-Za-z0-9_-]+$/.test(key)) {
+    const buf = Buffer.from(key, 'base64url');
+    if (buf.length >= KEY_LENGTH && buf.length <= 64 && buf.toString('base64url') === key) {
+      return buf.length === KEY_LENGTH ? buf : createHash('sha256').update(buf).digest();
+    }
   }
-  return buf;
+  throw new Error('CREDENTIAL_ENCRYPTION_KEY must encode 32-64 random bytes as base64url or be a 64-character hexadecimal key');
 }
 
 export function encrypt(plaintext: string): string {

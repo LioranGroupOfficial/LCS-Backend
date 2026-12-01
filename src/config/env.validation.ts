@@ -27,9 +27,20 @@ function isStudioHandoffSecret(value: string): boolean {
   const decoded = Buffer.from(normalized, 'base64url');
   return decoded.length >= 32 && decoded.length <= 64 && decoded.toString('base64url') === normalized;
 }
+function isCredentialEncryptionKey(value: string): boolean {
+  const normalized = unquote(value);
+  if (isHex(normalized, 64)) return true;
+  if (!/^[A-Za-z0-9_-]+$/.test(normalized)) return false;
+  const decoded = Buffer.from(normalized, 'base64url');
+  return decoded.length >= 32 && decoded.length <= 64 && decoded.toString('base64url') === normalized;
+}
 
 /** Fails closed without generating replacement credentials or financial configuration. */
 export function validateEnvironment(config: Record<string, unknown>): Record<string, unknown> {
+  // Docker Compose and dotenv callers sometimes retain matching wrapper quotes
+  // in environment values. Normalize them once so validation and runtime code
+  // consume the same value without weakening secret requirements.
+  for (const [key, value] of Object.entries(config)) if (typeof value === 'string') config[key] = unquote(value);
   const environment = String(config.NODE_ENV || 'development'); const failures: string[] = [];
   if (environment === 'production') {
     for (const key of REQUIRED_IN_PRODUCTION) if (!present(config[key])) failures.push(`${key} is required in production`);
@@ -38,7 +49,7 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   }
   if (environment !== 'test' && present(config.AUTH_SECRET) && config.AUTH_SECRET.trim().length < 32) failures.push('AUTH_SECRET must contain at least 32 characters');
   if (present(config.SESSION_COOKIE_DOMAIN) && config.SESSION_COOKIE_DOMAIN.trim() !== '.liorandb.com') failures.push('SESSION_COOKIE_DOMAIN may only be .liorandb.com when configured');
-  if (present(config.CREDENTIAL_ENCRYPTION_KEY) && !isHex(config.CREDENTIAL_ENCRYPTION_KEY.trim(), 64)) failures.push('CREDENTIAL_ENCRYPTION_KEY must be a 64-character hexadecimal key when configured');
+  if (present(config.CREDENTIAL_ENCRYPTION_KEY) && !isCredentialEncryptionKey(config.CREDENTIAL_ENCRYPTION_KEY)) failures.push('CREDENTIAL_ENCRYPTION_KEY must encode 32-64 random bytes as base64url or be a 64-character hexadecimal key when configured');
   if (present(config.LIORANDB_STUDIO_HANDOFF_SECRET) && !isStudioHandoffSecret(config.LIORANDB_STUDIO_HANDOFF_SECRET)) failures.push('LIORANDB_STUDIO_HANDOFF_SECRET must encode 32-64 random bytes as base64url or be a 64-character hexadecimal key when configured');
   const razorpayConfigured = present(config.RAZORPAY_KEY_ID) || present(config.RAZORPAY_KEY_SECRET) || present(config.RAZORPAY_WEBHOOK_SECRET);
   if (razorpayConfigured && (!present(config.RAZORPAY_KEY_ID) || !present(config.RAZORPAY_KEY_SECRET))) failures.push('RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be configured together');

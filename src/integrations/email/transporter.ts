@@ -5,11 +5,18 @@ const isDev = process.env.NODE_ENV !== 'production';
 
 let cachedTransporter: Transporter | null = null;
 
+function envValue(name: string, fallback = ''): string {
+  const value = process.env[name] || fallback;
+  const trimmed = value.trim();
+  return trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+    ? trimmed.slice(1, -1)
+    : trimmed;
+}
+
 function buildTransportOptions() {
-  const host = process.env.SMTP_HOST || 'smtp.hostinger.com';
-  const user = process.env.SMTP_USER;
-  const rawPass = process.env.SMTP_PASS || '';
-  const pass = rawPass.replace(/^["'](.*)["']$/, '$1').trim();
+  const host = envValue('SMTP_HOST', 'smtp.hostinger.com');
+  const user = envValue('SMTP_USER');
+  const pass = envValue('SMTP_PASS');
 
   return {
     host,
@@ -35,10 +42,9 @@ function createTransporter(): Transporter | null {
     return cachedTransporter;
   }
 
-  const host = process.env.SMTP_HOST;
-  const user = process.env.SMTP_USER;
-  const rawPass = process.env.SMTP_PASS || '';
-  const pass = rawPass.replace(/^["'](.*)["']$/, '$1').trim();
+  const host = envValue('SMTP_HOST');
+  const user = envValue('SMTP_USER');
+  const pass = envValue('SMTP_PASS');
 
   if (!host || !user || !pass) {
     if (isDev) {
@@ -48,7 +54,7 @@ function createTransporter(): Transporter | null {
     throw new Error('SMTP credentials not configured. Set SMTP_HOST, SMTP_USER, and SMTP_PASS.');
   }
 
-  if (process.env.SMTP_PORT && process.env.SMTP_PORT !== '587') {
+  if (envValue('SMTP_PORT') && envValue('SMTP_PORT') !== '587') {
     throw new Error('SMTP_PORT must be 587 with STARTTLS enabled');
   }
 
@@ -57,8 +63,8 @@ function createTransporter(): Transporter | null {
   return transporter;
 }
 
-const fromName = process.env.SMTP_FROM_NAME || 'LioranDB';
-const fromEmail = process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER || 'liorandb@liorandb.com';
+const fromName = envValue('SMTP_FROM_NAME', 'LioranDB');
+const fromEmail = envValue('SMTP_FROM_EMAIL') || envValue('SMTP_USER') || 'liorandb@liorandb.com';
 
 export interface SendEmailParams {
   to: string;
