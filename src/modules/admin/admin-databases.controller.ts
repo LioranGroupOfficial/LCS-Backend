@@ -1,12 +1,13 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { connectToDatabase, ManagedDatabase } from '../../database';
+import { connectToDatabase, ManagedDatabase, User } from '../../database';
 import { createAuditLog } from '../../common/audit';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard, SessionAuthGuard } from '../../common/guards/auth.guards';
 import { ControlPlaneService } from '../control-plane/control-plane.service';
 import { ProvisioningService } from '../provisioning/provisioning.service';
 import { SharedHostingService } from '../shared-hosting/shared-hosting.service';
+import { pageResult, parsePageParams } from '../../common/http/pagination';
 
 @Controller('api/admin/databases')
 @UseGuards(SessionAuthGuard, RolesGuard)
@@ -21,9 +22,25 @@ export class AdminDatabasesController {
     if (query.status && query.status !== 'ALL') filter.status = query.status.toUpperCase();
     if (query.plan && query.plan !== 'ALL') filter.planId = query.plan.toLowerCase();
     if (query.customerId) filter.customerId = query.customerId;
-    let instances = await ManagedDatabase.find(filter).populate('customerId', 'email profile').sort({ createdAt: -1 }).limit(500).lean<any[]>();
-    if (query.q) { const q = query.q.toLowerCase(); instances = instances.filter((i) => [i.name, i.host, i._id?.toString(), i.customerId?.email, i.customerId?.profile?.fullName].some((v) => String(v || '').toLowerCase().includes(q))); }
-    return { success: true, databases: instances.map((i) => ({ _id: i._id.toString(), name: i.name, host: i.host, port: i.port, status: i.status, planId: i.planId, planName: i.planName || (i.planId === 'dedicated' ? 'Dedicated' : 'Shared'), hourlyRatePaise: i.hourlyRatePaise || 100, backupEnabled: Boolean(i.backupEnabled), backupMonthlyPaise: i.backupMonthlyPaise || 0, billingStartedAt: i.billingStartedAt || null, billingStoppedAt: i.billingStoppedAt || null, databaseUsersCount: (i.databaseUsers || []).length, customer: i.customerId ? { _id: i.customerId._id.toString(), email: i.customerId.email, fullName: i.customerId.profile?.fullName || '' } : null, createdAt: i.createdAt, updatedAt: i.updatedAt })), total: instances.length };
+    const page = parsePageParams(query, 100);
+    if (query.q) {
+      const q = query.q.slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const matchingCustomers = await User.find({ $or: [{ email: { $regex: q } }, { 'profile.fullName': { $regex: q } }] }).select('_id').limit(1000).lean<any[]>();
+      filter.$or = [
+        { name: { $regex: q } },
+        { host: { $regex: q } },
+        { _id: q },
+        ...(matchingCustomers.length ? [{ customerId: { $in: matchingCustomers.map((customer) => customer._id) } }] : []),
+      ];
+    }
+    const instances = await ManagedDatabase.find(filter)
+      .select('_id customerId name host port status planId planName hourlyRatePaise backupEnabled backupMonthlyPaise billingStartedAt billingStoppedAt databaseUsers createdAt updatedAt')
+      .sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit + 1).lean<any[]>();
+    const customerIds = Array.from(new Set(instances.map((instance) => instance.customerId?.toString()).filter(Boolean)));
+    const customers = customerIds.length ? await User.find({ _id: { $in: customerIds } }).select('_id email profile').limit(customerIds.length).lean<any[]>() : [];
+    const customerById = new Map(customers.map((customer) => [customer._id.toString(), customer]));
+    const result = pageResult(instances, page);
+    return { success: true, databases: result.items.map((i) => { const customer = i.customerId ? customerById.get(i.customerId.toString()) : undefined; return { _id: i._id.toString(), name: i.name, host: i.host, port: i.port, status: i.status, planId: i.planId, planName: i.planName || (i.planId === 'dedicated' ? 'Dedicated' : 'Shared'), hourlyRatePaise: i.hourlyRatePaise || 100, backupEnabled: Boolean(i.backupEnabled), backupMonthlyPaise: i.backupMonthlyPaise || 0, billingStartedAt: i.billingStartedAt || null, billingStoppedAt: i.billingStoppedAt || null, databaseUsersCount: (i.databaseUsers || []).length, customer: customer ? { _id: customer._id.toString(), email: customer.email, fullName: customer.profile?.fullName || '' } : null, createdAt: i.createdAt, updatedAt: i.updatedAt }; }), pagination: result.pagination };
   }
 
   @Get(':id')

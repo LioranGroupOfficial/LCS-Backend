@@ -12,6 +12,12 @@ export function securityHeadersMiddleware(_req: Request, res: Response, next: Ne
     'Content-Security-Policy',
     "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://checkout.razorpay.com https://*.razorpay.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://*.razorpay.com wss:; frame-src 'self' https://api.razorpay.com https://*.razorpay.com;"
   );
+  // API responses may contain identity, authorization, billing, or customer
+  // data. Keep them out of shared and browser caches by default; endpoints
+  // that intentionally expose public data can override this explicitly.
+  if (_req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'private, no-store');
+  }
   next();
 }
 

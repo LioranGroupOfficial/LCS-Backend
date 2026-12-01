@@ -14,6 +14,7 @@ import { connectToDatabase, ManagedDatabase, Invoice, User, Types } from '../../
 import type { IManagedDatabase } from '../../database/models/ManagedDatabase';
 import type { IInvoice, IInvoiceLineItem } from '../../database/models/Invoice';
 import { BACKUP_MONTHLY_PAISE, formatPaiseToRupees, getPlan } from './plans';
+import type { PageParams } from '../../common/http/pagination';
 
 const IST_TIMEZONE = 'Asia/Kolkata';
 
@@ -252,6 +253,7 @@ export async function getCustomerMonthEstimate(
     customerId,
     status: { $in: ['PAID', 'OPEN', 'OVERDUE'] },
   })
+    .select('billingPeriod')
     .sort({ 'billingPeriod.end': -1 })
     .lean();
 
@@ -275,7 +277,9 @@ export async function getCustomerMonthEstimate(
       { billingStartedAt: { $exists: true, $ne: null, $lte: unbilledPeriod.end } },
       { $or: [{ billingStoppedAt: { $exists: false } }, { billingStoppedAt: null }, { billingStoppedAt: { $gte: unbilledPeriod.start } }] },
     ],
-  }).lean();
+  })
+    .select('_id name planId planName status hourlyRatePaise billingStartedAt billingStoppedAt backupEnabled backupMonthlyPaise backupStartedAt backupStoppedAt couponCode couponDiscountPercentage')
+    .lean();
 
   const instanceCalculations: InstanceUsageCalculation[] = [];
   let totalComputePaise = 0;
@@ -341,27 +345,57 @@ export interface CustomerLiveUsageSummary {
  * Calculates live real-time accrued unbilled usage for all customers with instances.
  * Accurately excludes already-billed periods.
  */
-export async function getAllCustomersLiveUsage(referenceDate: Date = new Date()): Promise<CustomerLiveUsageSummary[]> {
+export async function getAllCustomersLiveUsage(
+  referenceDate: Date = new Date(),
+  page?: Pick<PageParams, 'skip' | 'limit'>,
+): Promise<CustomerLiveUsageSummary[]> {
   await connectToDatabase();
   const period = getCurrentMonthPeriod(referenceDate);
 
-  const customers = await User.find({ role: 'customer' }).sort({ createdAt: -1 }).limit(500).lean();
+  const customers = await User.find({ role: 'customer' })
+    .select('_id email profile createdAt')
+    .sort({ createdAt: -1, _id: -1 })
+    .skip(page?.skip || 0)
+    .limit(Math.min((page?.limit || 10) + 1, 101))
+    .lean();
   const summaries: CustomerLiveUsageSummary[] = [];
 
-  for (const customer of customers) {
-    const instances = await ManagedDatabase.find({
-      $or: [{ customerId: customer._id }, { userId: customer._id }],
-    }).lean();
+  // Fetch each bounded customer batch with two database reads instead of one
+  // instance query and one invoice query per customer (the old N+1 pattern).
+  for (let offset = 0; offset < customers.length; offset += 100) {
+    const customerBatch = customers.slice(offset, offset + 100);
+    const customerIds = customerBatch.map((customer) => customer._id);
+    const [instances, invoices] = await Promise.all([
+      ManagedDatabase.find({ $or: [{ customerId: { $in: customerIds } }, { userId: { $in: customerIds } }] })
+        .select('_id customerId userId name planId planName status hourlyRatePaise billingStartedAt billingStoppedAt backupEnabled backupStartedAt backupStoppedAt couponCode couponDiscountPercentage')
+        .limit(1000)
+        .lean(),
+      Invoice.find({ customerId: { $in: customerIds }, status: { $in: ['PAID', 'OPEN', 'OVERDUE'] } })
+        .select('_id customerId invoiceNumber billingPeriod createdAt')
+        .sort({ 'billingPeriod.end': -1 })
+        .limit(1000)
+        .lean(),
+    ]);
+    const instancesByCustomer = new Map<string, any[]>();
+    for (const instance of instances) {
+      const ownerId = instance.customerId?.toString() || instance.userId?.toString();
+      if (!ownerId) continue;
+      const list = instancesByCustomer.get(ownerId) || [];
+      list.push(instance);
+      instancesByCustomer.set(ownerId, list);
+    }
+    const invoiceByCustomer = new Map<string, any>();
+    for (const invoice of invoices) {
+      const ownerId = invoice.customerId?.toString();
+      if (ownerId && !invoiceByCustomer.has(ownerId)) invoiceByCustomer.set(ownerId, invoice);
+    }
 
-    if (instances.length === 0) continue;
+    for (const customer of customerBatch) {
+      const customerInstances = instancesByCustomer.get(customer._id.toString()) || [];
+      if (customerInstances.length === 0) continue;
 
-    // Find latest non-void invoice to start only from unbilled timestamp
-    const lastInvoice = await Invoice.findOne({
-      customerId: customer._id,
-      status: { $in: ['PAID', 'OPEN', 'OVERDUE'] },
-    })
-      .sort({ 'billingPeriod.end': -1 })
-      .lean();
+      // Find latest non-void invoice to determine where unbilled usage begins.
+      const lastInvoice = invoiceByCustomer.get(customer._id.toString());
 
     let unbilledStart = period.start;
     if (lastInvoice && lastInvoice.billingPeriod?.end) {
@@ -382,7 +416,7 @@ export async function getAllCustomersLiveUsage(referenceDate: Date = new Date())
     let totalUnbilledPaise = 0;
     let activeCount = 0;
 
-    const instanceList = instances.map((inst) => {
+    const instanceList = customerInstances.map((inst) => {
       const calc = calculateInstanceUsage(inst as unknown as IManagedDatabase, unbilledPeriod, referenceDate);
       if (inst.status === 'ACTIVE' || inst.status === 'RUNNING') {
         activeCount++;
@@ -411,7 +445,7 @@ export async function getAllCustomersLiveUsage(referenceDate: Date = new Date())
       customerName: customer.profile?.fullName || customer.email.split('@')[0],
       customerEmail: customer.email,
       activeInstancesCount: activeCount,
-      totalInstancesCount: instances.length,
+      totalInstancesCount: customerInstances.length,
       instances: instanceList,
       totalComputePaise,
       totalBackupPaise,
@@ -419,7 +453,8 @@ export async function getAllCustomersLiveUsage(referenceDate: Date = new Date())
       totalUnbilledPaise,
       lastInvoiceNumber: lastInvoice?.invoiceNumber,
       lastInvoiceDate: lastInvoice?.createdAt ? new Date(lastInvoice.createdAt).toISOString() : undefined,
-    });
+      });
+    }
   }
 
   return summaries;
@@ -571,7 +606,7 @@ export class BillingService {
   getCustomerMonthEstimate(customerId: string | Types.ObjectId, referenceDate?: Date) {
     return getCustomerMonthEstimate(customerId, referenceDate);
   }
-  getAllCustomersLiveUsage(referenceDate?: Date) { return getAllCustomersLiveUsage(referenceDate); }
+  getAllCustomersLiveUsage(referenceDate?: Date, page?: Pick<PageParams, 'skip' | 'limit'>) { return getAllCustomersLiveUsage(referenceDate, page); }
   generateMonthlyInvoice(customerId: string | Types.ObjectId, period: BillingPeriod) {
     return generateMonthlyInvoice(customerId, period);
   }

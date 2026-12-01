@@ -1,11 +1,12 @@
-import { Body, Controller, Get, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { connectToDatabase, ManagedDatabase } from '../../database';
+import { connectToDatabase, ManagedDatabase, User } from '../../database';
 import { createAuditLog } from '../../common/audit';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard, SessionAuthGuard } from '../../common/guards/auth.guards';
 import { ControlPlaneService } from '../control-plane/control-plane.service';
 import { ProvisioningService } from '../provisioning/provisioning.service';
+import { pageResult, parsePageParams } from '../../common/http/pagination';
 
 @Controller('api/admin/instances')
 @UseGuards(SessionAuthGuard, RolesGuard)
@@ -14,9 +15,15 @@ export class AdminInstancesController {
   constructor(private readonly controlPlane: ControlPlaneService, private readonly provisioning: ProvisioningService) {}
 
   @Get()
-  async list() {
+  async list(@Query() query: Record<string, unknown>) {
     await connectToDatabase();
-    return { success: true, instances: await ManagedDatabase.find().populate('customerId', 'email profile').sort({ createdAt: -1 }).limit(500).lean() };
+    const page = parsePageParams(query, 100);
+    const instances = await ManagedDatabase.find().select('_id customerId name host port status planId planName hourlyRatePaise backupEnabled billingStartedAt billingStoppedAt createdAt updatedAt').sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit + 1).lean<any[]>();
+    const customerIds = Array.from(new Set(instances.map((instance) => instance.customerId?.toString()).filter(Boolean)));
+    const customers = customerIds.length ? await User.find({ _id: { $in: customerIds } }).select('_id email profile').limit(customerIds.length).lean<any[]>() : [];
+    const customerById = new Map(customers.map((customer) => [customer._id.toString(), customer]));
+    const result = pageResult(instances, page);
+    return { success: true, instances: result.items.map((instance) => ({ ...instance, customerId: instance.customerId ? customerById.get(instance.customerId.toString()) || instance.customerId : null })), pagination: result.pagination };
   }
 
   @Post(':id/suspend')

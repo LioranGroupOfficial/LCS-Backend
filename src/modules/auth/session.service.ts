@@ -24,6 +24,8 @@ export const SESSION_OPTIONS = {
 };
 
 const CSRF_TOKEN_PATTERN = /^[A-Fa-f0-9]{64}$/;
+const SESSION_COOKIE_NAME = 'liorandb_session';
+const SESSION_COOKIE_PATHS = ['/', '/api'];
 
 function getSessionOptions() {
   const domain = process.env.NODE_ENV === 'production' && process.env.SESSION_COOKIE_DOMAIN === '.liorandb.com'
@@ -47,6 +49,22 @@ export class SessionService {
     return getIronSession<SessionData>(req, res, options);
   }
 
+  async createFreshSession(req: Request, res: Response): Promise<IronSession<SessionData>> {
+    const session = await this.getSession(req, res);
+    // Remove every previous field before assigning the verified identity. This
+    // prevents stale role/account fields from surviving an account switch.
+    session.destroy();
+    this.clearSessionCookieVariants(res);
+    return session;
+  }
+
+  clearSessionCookieVariants(res: Response): void {
+    for (const path of SESSION_COOKIE_PATHS) {
+      res.clearCookie(SESSION_COOKIE_NAME, { path });
+      res.clearCookie(SESSION_COOKIE_NAME, { domain: '.liorandb.com', path });
+    }
+  }
+
   async getCurrentUser(req: Request, res: Response): Promise<SessionData | null> {
     try {
       const session = await this.getSession(req, res);
@@ -67,6 +85,7 @@ export class SessionService {
   async clear(req: Request, res: Response): Promise<void> {
     const session = await this.getSession(req, res);
     session.destroy();
+    this.clearSessionCookieVariants(res);
   }
 
   ensureCsrfToken(req: Request, res: Response): string {

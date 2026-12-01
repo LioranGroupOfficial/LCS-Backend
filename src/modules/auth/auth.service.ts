@@ -140,7 +140,7 @@ export async function loginUser(
     };
 
     operation = 'session_creation';
-    const session = await sessionService.getSession(req, res);
+    const session = await sessionService.createFreshSession(req, res);
     session.userId = sessionData.userId;
     session.email = sessionData.email;
     session.role = sessionData.role;
@@ -176,6 +176,8 @@ export async function loginUser(
 export async function logoutUser(req: Request, res: Response, sessionService: SessionService): Promise<void> {
   const session = await sessionService.getSession(req, res);
   session.destroy();
+  sessionService.clearSessionCookieVariants(res);
+  res.setHeader('Cache-Control', 'no-store');
 }
 
 // ─── OTP VERIFICATION ────────────────────────────────────────────────────────

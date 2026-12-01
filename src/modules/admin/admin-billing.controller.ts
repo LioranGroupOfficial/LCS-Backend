@@ -7,6 +7,7 @@ import { BillingService } from '../billing/billing.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { MonthlyBillingJob } from '../../jobs/monthly-billing.job';
 import { formatPaiseToRupees } from '../billing/plans';
+import { pageResult, parsePageParams } from '../../common/http/pagination';
 
 @Controller('api/admin/billing')
 @UseGuards(SessionAuthGuard, RolesGuard)
@@ -27,8 +28,8 @@ export class AdminBillingController {
   }
 
   @Get('invoices')
-  async list(@Query() query: Record<string, string>) { await connectToDatabase(); const filter: any = {}; if (query.status) filter.status = query.status; if (query.customerId) filter.customerId = query.customerId; if (query.search) filter.$or = [{ invoiceNumber: { $regex: query.search.slice(0, 100), $options: 'i' } }, { customerName: { $regex: query.search.slice(0, 100), $options: 'i' } }, { customerEmail: { $regex: query.search.slice(0, 100), $options: 'i' } }]; return { success: true, invoices: await Invoice.find(filter).sort({ createdAt: -1 }).limit(500).lean() }; }
-  @Get('usage') async usage() { return { success: true, usage: await this.billing.getAllCustomersLiveUsage() }; }
+  async list(@Query() query: Record<string, string>) { await connectToDatabase(); const filter: any = {}; if (query.status) filter.status = query.status; if (query.customerId) filter.customerId = query.customerId; if (query.search) { const search = query.search.slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); filter.$or = [{ invoiceNumber: { $regex: search } }, { customerName: { $regex: search } }, { customerEmail: { $regex: search } }]; } const page = parsePageParams(query, 100); const invoices = await Invoice.find(filter).select('_id invoiceNumber customerId customerName customerEmail billingPeriod issueDate dueDate totalPaise currency status paidAt createdAt updatedAt').sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit + 1).lean(); const result = pageResult(invoices, page); return { success: true, invoices: result.items, pagination: result.pagination }; }
+  @Get('usage') async usage(@Query() query: Record<string, unknown>) { const page = parsePageParams(query, 100); const usage = await this.billing.getAllCustomersLiveUsage(new Date(), page); const result = pageResult(usage, page); return { success: true, usage: result.items, pagination: result.pagination }; }
   @Post('invoices/:id/mark-paid') async markPaid(@Param('id') id: string, @Req() req: Request, @Body() body: any) { return this.invoices.markPaid(id, req.authUser!.userId, body?.reference); }
   @Post('invoices/:id/void') async void(@Param('id') id: string, @Req() req: Request, @Body() body: any) { return this.invoices.voidInvoice(id, req.authUser!.userId, body?.reason); }
 }

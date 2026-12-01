@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { connectToDatabase, SupportTicket, TicketMessage } from '../../database';
@@ -9,6 +9,7 @@ import { getZodErrorMessage, SupportTicketSchema } from '../../common/validation
 import { AccountVerifiedGuard, RolesGuard, SessionAuthGuard } from '../../common/guards/auth.guards';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RateLimitService } from '../../common/guards/rate-limit.service';
+import { pageResult, parsePageParams } from '../../common/http/pagination';
 
 const MessageSchema = z.object({ body: z.string().min(1, 'Message cannot be empty').max(5000) });
 const StaffMessageSchema = z.object({ body: z.string().min(1).max(5000), isInternal: z.boolean().default(false) });
@@ -18,7 +19,7 @@ const StatusSchema = z.object({ status: z.enum(['OPEN', 'IN_PROGRESS', 'WAITING_
 @UseGuards(AccountVerifiedGuard)
 export class CustomerSupportController {
   constructor(private readonly rateLimit: RateLimitService) {}
-  @Get() async list(@Req() req: Request) { await connectToDatabase(); return { tickets: await SupportTicket.find({ userId: req.authUser!.userId }).sort({ createdAt: -1 }).limit(100).lean() }; }
+  @Get() async list(@Req() req: Request, @Query() query: Record<string, unknown>) { await connectToDatabase(); const page = parsePageParams(query, 100); const tickets = await SupportTicket.find({ userId: req.authUser!.userId }).select('_id ticketNumber category subject description priority status createdAt updatedAt closedAt').sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit + 1).lean(); const result = pageResult(tickets, page); return { tickets: result.items, pagination: result.pagination }; }
   @Post() async create(@Req() req: Request, @Body() body: any, @Res({ passthrough: true }) res: Response) {
     const limited = this.rateLimit.check('ticket_create', req.authUser!.userId); if (!limited.allowed) return this.fail(res, 429, { error: 'Too many tickets submitted. Please wait before creating another.' });
     const parsed = SupportTicketSchema.safeParse(body); if (!parsed.success) return this.fail(res, 400, { error: getZodErrorMessage(parsed.error) });

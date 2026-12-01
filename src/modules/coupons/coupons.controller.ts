@@ -1,10 +1,11 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { connectToDatabase, Coupon } from '../../database';
 import { createAuditLog } from '../../common/audit';
 import { SessionAuthGuard, RolesGuard } from '../../common/guards/auth.guards';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CouponsService } from '../billing/coupons.service';
+import { pageResult, parsePageParams } from '../../common/http/pagination';
 
 @Controller('api/coupons')
 @UseGuards(SessionAuthGuard)
@@ -18,7 +19,7 @@ export class CouponsController {
 @UseGuards(SessionAuthGuard, RolesGuard)
 @Roles('admin')
 export class AdminCouponsController {
-  @Get() async list() { await connectToDatabase(); return { success: true, coupons: await Coupon.find().sort({ createdAt: -1 }).limit(200).lean() }; }
+  @Get() async list(@Query() query: Record<string, unknown>) { await connectToDatabase(); const page = parsePageParams(query, 100); const coupons = await Coupon.find().sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit + 1).lean(); const result = pageResult(coupons, page); return { success: true, coupons: result.items, pagination: result.pagination }; }
   @Post() async create(@Req() req: Request, @Body() body: any, @Res({ passthrough: true }) res: Response) {
     const code = String(body?.code || '').trim().toUpperCase(); if (!/^[A-Z0-9_-]{2,30}$/.test(code)) return this.fail(res, 400, { error: 'Coupon code must be 2-30 uppercase alphanumeric characters or dashes/underscores' });
     const discount = parseInt(body?.discountPercentage, 10); if (!Number.isInteger(discount) || discount < 1 || discount > 100) return this.fail(res, 400, { error: 'Discount percentage must be an integer between 1 and 100' });

@@ -10,6 +10,7 @@ import {
 } from '@liorandb/driver';
 import type { CreateIndexOptions } from '@liorandb/driver';
 import { ObjectId, Types } from './object-id';
+import { measureDatabaseOperation } from './performance';
 
 export { ObjectId, Types };
 
@@ -260,6 +261,20 @@ export function normalizeFilter(filter: any): any {
     }
   }
   return out;
+}
+
+function assertLioranFilterCompatibility(value: unknown, path = 'filter'): void {
+  if (!value || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => assertLioranFilterCompatibility(item, `${path}[${index}]`));
+    return;
+  }
+  for (const [key, nested] of Object.entries(value)) {
+    if (key === '$options') {
+      throw new ConfigurationError(`${path} uses unsupported MongoDB option $options; LioranDB supports $regex without regex flags`);
+    }
+    assertLioranFilterCompatibility(nested, `${path}.${key}`);
+  }
 }
 
 /**
@@ -1211,7 +1226,9 @@ export class Model<T = any> {
     // Do not replay a non-idempotent update ($inc/$push) after an ambiguous
     // network failure. The LioranDB driver supplies an idempotency key and
     // performs its own bounded retry handling for this operation.
-    const res = await collection.updateOne(serializedFilter, serializedUpdate, { upsert: options?.upsert });
+    const res = await measureDatabaseOperation(`${this.collectionName}:updateOne`, () =>
+      collection.updateOne(serializedFilter, serializedUpdate, { upsert: options?.upsert }),
+    );
     return {
       matchedCount: res.matchedCount,
       modifiedCount: res.modifiedCount,
@@ -1248,7 +1265,9 @@ export class Model<T = any> {
     const serializedFilter = serializeForLioran(normFilter);
     const serializedUpdate = serializeForLioran(normalizeUpdateForLioran(update));
 
-    const res = await collection.updateMany(serializedFilter, serializedUpdate, { upsert: options?.upsert });
+    const res = await measureDatabaseOperation(`${this.collectionName}:updateMany`, () =>
+      collection.updateMany(serializedFilter, serializedUpdate, { upsert: options?.upsert }),
+    );
     return {
       matchedCount: res.matchedCount,
       modifiedCount: res.modifiedCount,
@@ -1279,7 +1298,9 @@ export class Model<T = any> {
     const serializedFilter = serializeForLioran(normFilter);
 
     try {
-      const res = await withRetry(() => collection.deleteOne(serializedFilter));
+      const res = await measureDatabaseOperation(`${this.collectionName}:deleteOne`, () =>
+        withRetry(() => collection.deleteOne(serializedFilter)),
+      );
       return { deletedCount: res.deletedCount, acknowledged: true };
     } catch (err: any) {
       if (isCollectionNotFoundError(err)) {
@@ -1311,7 +1332,9 @@ export class Model<T = any> {
     const serializedFilter = serializeForLioran(normFilter);
 
     try {
-      const res = await withRetry(() => collection.deleteMany(serializedFilter));
+      const res = await measureDatabaseOperation(`${this.collectionName}:deleteMany`, () =>
+        withRetry(() => collection.deleteMany(serializedFilter)),
+      );
       return { deletedCount: res.deletedCount, acknowledged: true };
     } catch (err: any) {
       if (isCollectionNotFoundError(err)) {
@@ -1460,7 +1483,9 @@ export class Model<T = any> {
 
     try {
       const cursor = collection.aggregate<TResult>(serializedPipeline);
-      const results = await withRetry(() => cursor.toArray());
+      const results = await measureDatabaseOperation(`${this.collectionName}:aggregate`, () =>
+        withRetry(() => cursor.toArray()),
+      );
       return Array.from(results);
     } catch (err: any) {
       if (isCollectionNotFoundError(err)) {
@@ -1511,16 +1536,18 @@ export class Model<T = any> {
 
     if (isNew) {
       // Direct insert for new documents respects uniqueness constraints
-      await collection.insertOne(serialized);
+      await measureDatabaseOperation(`${this.collectionName}:insertOne`, () => collection.insertOne(serialized));
       doc._isNew = false;
     } else {
       // Exclude _id from $set payload to prevent immutable _id modification violations
       const fieldsToUpdate = { ...serialized };
       delete fieldsToUpdate._id;
-      const res = await collection.updateOne({ _id: idStr }, { $set: fieldsToUpdate });
+      const res = await measureDatabaseOperation(`${this.collectionName}:updateOne`, () =>
+        collection.updateOne({ _id: idStr }, { $set: fieldsToUpdate }),
+      );
       if (res.matchedCount === 0) {
         // Document does not exist remotely, insert it
-        await collection.insertOne(serialized);
+        await measureDatabaseOperation(`${this.collectionName}:insertOne`, () => collection.insertOne(serialized));
       }
       doc._isNew = false;
     }
@@ -1540,6 +1567,7 @@ export class Model<T = any> {
     populate: Array<{ path: string; select?: string }>;
   }): Promise<any> {
     const normFilter = normalizeFilter(params.filter);
+    assertLioranFilterCompatibility(normFilter);
     const parsedProj = parseProjection(params.projection);
 
     if (isMemoryModeEnabled()) {
@@ -1598,16 +1626,13 @@ export class Model<T = any> {
 
     if (params.count) {
       try {
-        return await withRetry(() => collection.countDocuments(serializedFilter));
+        return await measureDatabaseOperation(`${this.collectionName}:count`, () =>
+          withRetry(() => collection.countDocuments(serializedFilter)),
+        );
       } catch (err: any) {
         if (isCollectionNotFoundError(err)) {
           await this.ensureCollectionReady(db);
           return 0;
-        }
-        if (isUnsupportedOperatorError(err)) {
-          const cursor = collection.find({});
-          const allDocs = (await withRetry(() => cursor.toArray())) as any[];
-          return allDocs.filter((d) => matchesFilter(d, normFilter)).length;
         }
         throw err;
       }
@@ -1617,11 +1642,13 @@ export class Model<T = any> {
 
     try {
       if (params.single) {
-        const found = await withRetry(() =>
-          collection.findOne(serializedFilter, {
-            sort: params.sort,
-            projection: parsedProj.driverProjection,
-          })
+        const found = await measureDatabaseOperation(`${this.collectionName}:findOne`, () =>
+          withRetry(() =>
+            collection.findOne(serializedFilter, {
+              sort: params.sort,
+              projection: parsedProj.driverProjection,
+            }),
+          ),
         );
         if (found) {
           docs = [found];
@@ -1633,30 +1660,14 @@ export class Model<T = any> {
           limit: params.limit,
           projection: parsedProj.driverProjection,
         });
-        docs = (await withRetry(() => cursor.toArray())) as any[];
+        docs = (await measureDatabaseOperation(`${this.collectionName}:find`, () =>
+          withRetry(() => cursor.toArray()),
+        )) as any[];
       }
     } catch (err: any) {
       if (isCollectionNotFoundError(err)) {
         await this.ensureCollectionReady(db);
         docs = [];
-      } else if (isUnsupportedOperatorError(err)) {
-        try {
-          const cursor = collection.find({}, { sort: params.sort });
-          docs = (await withRetry(() => cursor.toArray())) as any[];
-        } catch {
-          const cursor = collection.find({});
-          docs = (await withRetry(() => cursor.toArray())) as any[];
-        }
-        docs = docs.filter((d) => matchesFilter(d, normFilter));
-        if (params.skip) {
-          docs = docs.slice(params.skip);
-        }
-        if (params.limit) {
-          docs = docs.slice(0, params.limit);
-        }
-        if (params.single && docs.length > 0) {
-          docs = [docs[0]];
-        }
       } else {
         throw err;
       }

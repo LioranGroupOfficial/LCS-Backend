@@ -25,6 +25,7 @@ export class AuthController {
 
   @Get('me')
   async me(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    this.noStore(res);
     const session = await this.sessions.getCurrentUser(req, res);
     const csrfToken = this.prepareCsrf(req, res);
     if (!session?.userId) return { authenticated: false, csrfToken };
@@ -54,7 +55,7 @@ export class AuthController {
     if (!parsed.success) return this.withStatus(res, 400, { error: 'Validation failed', fieldErrors: getZodFieldErrors(parsed.error) });
     const userAgent = req.get('user-agent') || undefined;
     const { userId } = await this.auth.signup(parsed.data.email, parsed.data.password, this.ip(req), userAgent);
-    const session = await this.sessions.getSession(req, res);
+    const session = await this.sessions.createFreshSession(req, res);
     session.userId = userId;
     session.email = parsed.data.email;
     session.role = 'customer';
@@ -76,6 +77,7 @@ export class AuthController {
 
   @Post('logout')
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    this.noStore(res);
     await this.auth.logout(req, res);
     return { success: true };
   }
@@ -83,6 +85,7 @@ export class AuthController {
   @Post('verify-email')
   @UseGuards(SessionAuthGuard)
   async verifyEmail(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: unknown) {
+    this.noStore(res);
     const user = req.authUser!;
     const limited = this.rateLimit.check('verify_otp', user.userId);
     if (!limited.allowed) return this.withStatus(res, 429, { error: 'Too many verification attempts. Please request a new code.' });
@@ -96,6 +99,7 @@ export class AuthController {
   @Post('resend-otp')
   @UseGuards(SessionAuthGuard)
   async resendOtp(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    this.noStore(res);
     const sessionUser = req.authUser!;
     const limited = this.rateLimit.check('resend_otp', sessionUser.userId);
     if (!limited.allowed) return this.withStatus(res, 429, { error: 'Too many resend attempts. Please wait before requesting again.' });
@@ -141,10 +145,15 @@ export class AuthController {
   }
 
   private prepareCsrf(req: Request, res: Response): string {
+    this.noStore(res);
     const token = this.sessions.ensureCsrfToken(req, res);
     res.setHeader('X-CSRF-Token', token);
     res.setHeader('Cache-Control', 'no-store');
     return token;
+  }
+
+  private noStore(res: Response): void {
+    res.setHeader('Cache-Control', 'no-store');
   }
 }
 

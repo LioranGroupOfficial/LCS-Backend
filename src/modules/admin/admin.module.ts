@@ -12,10 +12,11 @@ import { JobsModule } from '../../jobs/jobs.module';
 import { AdminHostingController } from './admin-hosting.controller';
 import { AdminInstancesController } from './admin-instances.controller';
 import { AdminSharedHostingController } from './admin-shared-hosting.controller';
+import { AdminAuditController } from './admin-audit.controller';
 
 @Module({
   imports: [AuthModule, BillingModule, ControlPlaneModule, HostingModule, ProvisioningModule, SharedHostingModule, InvoicesModule, JobsModule],
-  controllers: [AdminDatabasesController, AdminBillingController, AdminHostingController, AdminInstancesController, AdminSharedHostingController],
+  controllers: [AdminDatabasesController, AdminBillingController, AdminHostingController, AdminInstancesController, AdminSharedHostingController, AdminAuditController],
 })
 export class AdminModule {}
 

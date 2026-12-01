@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { connectToDatabase, BillingInterval, ManagedDatabase, User } from '../../database';
 import { decrypt, encrypt } from '../../common/crypto';
@@ -13,6 +13,7 @@ import { validateCoupon, incrementCouponRedemption } from '../billing/coupons.se
 import { calculateInstanceUsage, getCurrentMonthPeriod } from '../billing/billing.service';
 import { buildLioranDBConnectionUri, buildStudioConnectionUri, parseLioranDBConnectionUri } from '../../integrations/liorandb-admin/uri';
 import { getSharedRecordLogicalDatabaseName, getSharedTenantLogicalDatabaseName } from '../../integrations/liorandb-admin/shared-hosting';
+import { pageResult, parsePageParams } from '../../common/http/pagination';
 
 @Controller('api/instances')
 @UseGuards(AccountVerifiedGuard)
@@ -23,16 +24,20 @@ export class InstancesController {
   ) {}
 
   @Get()
-  async list(@Req() req: Request) {
+  async list(@Req() req: Request, @Query() query: Record<string, unknown>) {
     await connectToDatabase();
-    const instances = await ManagedDatabase.find({ $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }], status: { $ne: 'TERMINATED' } }).sort({ createdAt: -1 }).limit(100).lean();
+    const page = parsePageParams(query, 100);
+    const instances = await ManagedDatabase.find({ $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }], status: { $ne: 'TERMINATED' } })
+      .select('_id name planId planName status hourlyRatePaise billingStartedAt billingStoppedAt backupEnabled backupMonthlyPaise backupStartedAt backupStoppedAt couponCode couponDiscountPercentage host port type databaseName createdAt')
+      .sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit + 1).lean();
     const period = getCurrentMonthPeriod();
-    return { instances: instances.map((inst) => {
+    const result = pageResult(instances, page);
+    return { instances: result.items.map((inst) => {
       const plan = PLANS[inst.planId] || { name: inst.planId, hourlyRatePaise: inst.hourlyRatePaise || 100 };
       const rate = inst.hourlyRatePaise || plan.hourlyRatePaise || 100;
       const calc = calculateInstanceUsage(inst as any, period);
       return { id: inst._id.toString(), name: inst.name, planId: inst.planId, planName: plan.name, hourlyRatePaise: rate, hourlyRateFormatted: `${formatPaiseToInr(rate)}/hr`, status: inst.status, host: inst.host, port: inst.port, databaseName: inst.planId === 'free' || inst.type === 'shared' ? getSharedRecordLogicalDatabaseName(inst) : inst.databaseName, backupEnabled: Boolean(inst.backupEnabled), billingStartedAt: inst.billingStartedAt ? new Date(inst.billingStartedAt).toISOString() : null, currentEstimatedUsagePaise: calc.totalPaise, currentEstimatedHours: calc.billableHours, createdAt: inst.createdAt ? new Date(inst.createdAt).toISOString() : new Date().toISOString() };
-    }) };
+    }), pagination: result.pagination };
   }
 
   @Post()

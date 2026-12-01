@@ -88,9 +88,18 @@ export async function processMonthlyBillingInvoices(
     customerQuery._id = options.customerId;
   }
 
-  const customers = await User.find(customerQuery).lean();
+  const customerBatchSize = 100;
+  let customerOffset = 0;
+  while (true) {
+    const customers = await User.find(customerQuery)
+      .select('_id email profile')
+      .sort({ _id: 1 })
+      .skip(customerOffset)
+      .limit(customerBatchSize)
+      .lean();
+    if (customers.length === 0) break;
 
-  for (const customer of customers) {
+    for (const customer of customers) {
     try {
       // Check if invoice already generated for this customer & exact period unless forceGenerate is enabled
       // Billing is idempotent by customer and exact period. The legacy
@@ -171,6 +180,9 @@ export async function processMonthlyBillingInvoices(
     } catch (err: unknown) {
       result.errors.push({ customerId: customer._id.toString(), error: 'Billing generation failed for this customer.' });
     }
+    }
+    if (customers.length < customerBatchSize) break;
+    customerOffset += customerBatchSize;
   }
 
   // 2. Mark past-due OPEN invoices as OVERDUE

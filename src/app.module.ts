@@ -10,6 +10,7 @@ import { CommonModule } from './common/common.module';
 import { correlationIdMiddleware } from './common/http/correlation-id.middleware';
 import { securityHeadersMiddleware } from './common/http/security-headers.middleware';
 import { GlobalRateLimitMiddleware } from './common/http/global-rate-limit.middleware';
+import { RequestPerformanceMiddleware } from './common/http/request-performance.middleware';
 import { HealthModule } from './health/health.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BillingModule } from './modules/billing/billing.module';
@@ -73,7 +74,7 @@ import { PaymentsModule } from './modules/payments/payments.module';
 export class AppModule {
   configure(consumer: MiddlewareConsumer) {
     consumer
-      .apply(correlationIdMiddleware, securityHeadersMiddleware, GlobalRateLimitMiddleware)
+      .apply(correlationIdMiddleware, securityHeadersMiddleware, GlobalRateLimitMiddleware, RequestPerformanceMiddleware)
       .forRoutes({ path: '*', method: RequestMethod.ALL });
   }
 }
