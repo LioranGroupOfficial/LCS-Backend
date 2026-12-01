@@ -72,9 +72,11 @@ export class AccountVerificationController {
         await session.save();
       }
     } catch { /* database state remains authoritative */ }
-    await createAuditLog({ userId: sessionUser.userId, actorId: sessionUser.userId, actorRole: sessionUser.role, action: 'ACCOUNT_VERIFICATION_PAYMENT_SUCCEEDED', entityType: 'Payment', entityId: orderId, metadata: { orderId, paymentId, amountPaise: 3000, currency: 'INR' }, ip: this.ip(req), userAgent: req.get('user-agent') || undefined });
-    await createAuditLog({ userId: sessionUser.userId, actorId: sessionUser.userId, actorRole: sessionUser.role, action: 'ACCOUNT_VERIFICATION_COMPLETED', entityType: 'User', entityId: sessionUser.userId, metadata: { orderId, paymentId }, ip: this.ip(req), userAgent: req.get('user-agent') || undefined });
-    await createNotification({ userId: sessionUser.userId, type: 'PAYMENT_RECEIVED', title: 'Account Activated', body: 'Your account verification payment was received. You have full access to LCS.', link: '/dashboard' });
+    if (!settled.alreadySettled) {
+      await createAuditLog({ userId: sessionUser.userId, actorId: sessionUser.userId, actorRole: sessionUser.role, action: 'ACCOUNT_VERIFICATION_PAYMENT_SUCCEEDED', entityType: 'Payment', entityId: orderId, metadata: { orderId, paymentId, amountPaise: 3000, currency: 'INR' }, ip: this.ip(req), userAgent: req.get('user-agent') || undefined });
+      await createAuditLog({ userId: sessionUser.userId, actorId: sessionUser.userId, actorRole: sessionUser.role, action: 'ACCOUNT_VERIFICATION_COMPLETED', entityType: 'User', entityId: sessionUser.userId, metadata: { orderId, paymentId }, ip: this.ip(req), userAgent: req.get('user-agent') || undefined });
+      await createNotification({ userId: sessionUser.userId, type: 'PAYMENT_RECEIVED', title: 'Account Activated', body: 'Your account verification payment was received. You have full access to LCS.', link: '/dashboard' });
+    }
     return { success: true, verified: true, message: settled.alreadySettled ? 'Account is already verified.' : 'Account verified successfully.' };
   }
 
