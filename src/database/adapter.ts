@@ -298,6 +298,35 @@ export function serializeForLioran(value: any): any {
   return undefined;
 }
 
+/**
+ * LioranDB update_one accepts Mongo-style operator documents, not replacement
+ * documents with plain top-level fields. Keep the existing model API
+ * compatible by translating direct fields to $set before serialization.
+ * Mixed legacy payloads are normalized into one operator document as well.
+ */
+export function normalizeUpdateForLioran(update: any): any {
+  if (!update || typeof update !== 'object' || Array.isArray(update)) return update;
+
+  const operators: Record<string, any> = {};
+  const directFields: Record<string, any> = {};
+  for (const [key, value] of Object.entries(update)) {
+    if (key.startsWith('$')) operators[key] = value;
+    else if (key !== '_id') directFields[key] = value;
+  }
+
+  if (Object.keys(directFields).length === 0) return update;
+  if (Object.keys(operators).length === 0) return { $set: directFields };
+
+  const existingSet =
+    operators.$set && typeof operators.$set === 'object' && !Array.isArray(operators.$set)
+      ? operators.$set
+      : {};
+  return {
+    ...operators,
+    $set: { ...existingSet, ...directFields },
+  };
+}
+
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 /**
@@ -1177,7 +1206,7 @@ export class Model<T = any> {
     const collection = await this.ensureCollectionReady(db);
 
     const serializedFilter = serializeForLioran(normFilter);
-    const serializedUpdate = serializeForLioran(update);
+    const serializedUpdate = serializeForLioran(normalizeUpdateForLioran(update));
 
     // Do not replay a non-idempotent update ($inc/$push) after an ambiguous
     // network failure. The LioranDB driver supplies an idempotency key and
@@ -1217,7 +1246,7 @@ export class Model<T = any> {
     const collection = await this.ensureCollectionReady(db);
 
     const serializedFilter = serializeForLioran(normFilter);
-    const serializedUpdate = serializeForLioran(update);
+    const serializedUpdate = serializeForLioran(normalizeUpdateForLioran(update));
 
     const res = await collection.updateMany(serializedFilter, serializedUpdate, { upsert: options?.upsert });
     return {

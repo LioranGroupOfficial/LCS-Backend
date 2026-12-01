@@ -103,57 +103,72 @@ export async function loginUser(
   res: Response,
   sessionService: SessionService,
 ): Promise<SessionData> {
-  await connectToDatabase();
+  let operation = 'database_connection';
+  try {
+    await connectToDatabase();
 
-  const normalizedEmail = email.toLowerCase().trim();
-  const user = await User.findOne({ email: normalizedEmail });
+    operation = 'user_lookup';
+    const normalizedEmail = email.toLowerCase().trim();
+    const user = await User.findOne({ email: normalizedEmail });
 
-  // Constant-time response for non-existent users
-  if (!user) {
-    await hashPassword('dummy_compare_to_prevent_timing'); // prevent timing attack
-    throw new AppError('Invalid email or password.', 401, 'INVALID_CREDENTIALS');
+    // Constant-time response for non-existent users
+    if (!user) {
+      operation = 'dummy_password_verification';
+      await hashPassword('dummy_compare_to_prevent_timing'); // prevent timing attack
+      throw new AppError('Invalid email or password.', 401, 'INVALID_CREDENTIALS');
+    }
+
+    operation = 'password_verification';
+    const valid = await verifyPassword(user.passwordHash, password);
+    if (!valid) {
+      throw new AppError('Invalid email or password.', 401, 'INVALID_CREDENTIALS');
+    }
+
+    if (user.isActive === false) {
+      throw new AppError('This account has been deactivated. Please contact support.', 403);
+    }
+
+    operation = 'last_login_update';
+    await User.findByIdAndUpdate(user._id, { lastLoginAt: new Date() });
+
+    const sessionData: SessionData = {
+      userId: user._id.toString(),
+      email: user.email,
+      role: user.role,
+      emailVerified: user.emailVerified,
+      sessionVersion: user.sessionVersion ?? 0,
+    };
+
+    operation = 'session_creation';
+    const session = await sessionService.getSession(req, res);
+    session.userId = sessionData.userId;
+    session.email = sessionData.email;
+    session.role = sessionData.role;
+    session.emailVerified = sessionData.emailVerified;
+    session.sessionVersion = sessionData.sessionVersion;
+
+    operation = 'session_save';
+    await session.save();
+
+    operation = 'audit_logging';
+    await createAuditLog({
+      actorId: user._id.toString(),
+      actorRole: user.role,
+      action: 'LOGIN',
+      entityType: 'User',
+      entityId: user._id.toString(),
+      ip,
+      userAgent,
+    });
+
+    return sessionData;
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    const wrapped = new Error('Authentication login operation failed.', { cause: error });
+    wrapped.name = 'LoginOperationError';
+    Object.defineProperty(wrapped, 'operation', { value: operation, enumerable: true });
+    throw wrapped;
   }
-
-  const valid = await verifyPassword(user.passwordHash, password);
-  if (!valid) {
-    throw new AppError('Invalid email or password.', 401, 'INVALID_CREDENTIALS');
-  }
-
-  if (!user.isActive) {
-    throw new AppError('This account has been deactivated. Please contact support.', 403);
-  }
-
-  // Update last login
-  await User.findByIdAndUpdate(user._id, { lastLoginAt: new Date() });
-
-  const sessionData: SessionData = {
-    userId: user._id.toString(),
-    email: user.email,
-    role: user.role,
-    emailVerified: user.emailVerified,
-    sessionVersion: user.sessionVersion ?? 0,
-  };
-
-  // Persist session
-  const session = await sessionService.getSession(req, res);
-  session.userId = sessionData.userId;
-  session.email = sessionData.email;
-  session.role = sessionData.role;
-  session.emailVerified = sessionData.emailVerified;
-  session.sessionVersion = sessionData.sessionVersion;
-  await session.save();
-
-  await createAuditLog({
-    actorId: user._id.toString(),
-    actorRole: user.role,
-    action: 'LOGIN',
-    entityType: 'User',
-    entityId: user._id.toString(),
-    ip,
-    userAgent,
-  });
-
-  return sessionData;
 }
 
 // ─── LOGOUT ──────────────────────────────────────────────────────────────────
@@ -174,10 +189,12 @@ export async function _sendVerificationOTP(userId: string, email: string): Promi
   await EmailVerification.findOneAndUpdate(
     { userId },
     {
-      otpHash,
-      expiresAt,
-      attemptCount: 0,
-      lastSentAt: new Date(),
+      $set: {
+        otpHash,
+        expiresAt,
+        attemptCount: 0,
+        lastSentAt: new Date(),
+      },
       $unset: { usedAt: 1 },
     },
     { upsert: true, returnDocument: 'after' }
@@ -254,9 +271,11 @@ export async function verifyEmailOTP(
 
   // Mark email as verified
   await User.findByIdAndUpdate(userId, {
-    emailVerified: true,
-    emailVerifiedAt: new Date(),
-    onboardingStage: 'ACTIVE',
+    $set: {
+      emailVerified: true,
+      emailVerifiedAt: new Date(),
+      onboardingStage: 'ACTIVE',
+    },
   });
 
   // Remove verification record
