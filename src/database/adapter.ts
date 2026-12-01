@@ -850,10 +850,18 @@ function findIndexForDeclaration(
   existingIndexes: readonly CollectionIndexDefinition[],
   declared: DeclaredIndex
 ): CollectionIndexDefinition | undefined {
-  return existingIndexes.find((existing) => {
-    const sameName = Boolean(declared.options.name) && existing.name === declared.options.name;
-    return sameName || sameIndexFields(existing, declared);
-  });
+  const sameName = declared.options.name
+    ? existingIndexes.find((existing) => existing.name === declared.options.name)
+    : undefined;
+  if (sameName) return sameName;
+
+  const sameFields = existingIndexes.find((existing) => sameIndexFields(existing, declared));
+  if (!sameFields || !declared.options.name) return sameFields;
+
+  // A named declaration may intentionally add a stronger constraint beside a
+  // historical index on the same fields. Reuse a differently named index only
+  // when it is already fully compatible; otherwise create the new named index.
+  return isCompatibleIndex(sameFields, declared) ? sameFields : undefined;
 }
 
 function supportedIndexOptions(declared: DeclaredIndex): CreateIndexOptions {
@@ -1033,7 +1041,11 @@ export class Model<T = any> {
       if (matching) {
         if (!isCompatibleIndex(matching, declared)) {
           throw new ConfigurationError(
-            `Index definition conflict on '${this.collectionName}.${matching.name}': the existing index is incompatible with the declared schema. Incompatible indexes cannot be replaced automatically.`
+            `Index definition conflict on '${this.collectionName}.${matching.name}': the existing index is incompatible with the declared schema. Incompatible indexes cannot be replaced automatically.`,
+            {
+              operation: `index_compatibility:${matching.name}`,
+              collection: this.collectionName,
+            }
           );
         }
         continue;

@@ -102,8 +102,17 @@ export async function initConnexusCollectionsAndIndexes(targetDb?: Db): Promise<
     } catch (error) {
       // Preserve the driver error as the cause while adding the exact model
       // operation that failed for sanitized lifecycle logging.
+      const driverOperation =
+        error &&
+        typeof error === 'object' &&
+        'operation' in error &&
+        typeof (error as { operation?: unknown }).operation === 'string'
+          ? (error as { operation: string }).operation
+          : undefined;
       throw new DatabaseInitializationError(
-        `collection_and_indexes:${m.collectionName}`,
+        `collection_and_indexes:${m.collectionName}${
+          driverOperation ? `:${driverOperation}` : ''
+        }`,
         error
       );
     }

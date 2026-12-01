@@ -12,11 +12,16 @@ const DATABASE_RETRY_BASE_DELAY_MS = 250;
 const DATABASE_RETRY_MAX_DELAY_MS = 2_000;
 
 type DatabaseInitializationStatus = 'not_started' | 'initializing' | 'ready' | 'failed';
+export type DatabaseFailureStage =
+  | 'connectivity'
+  | 'schema_compatibility'
+  | 'index_initialization';
 
 export interface DatabaseInitializationSnapshot {
   status: DatabaseInitializationStatus;
   dependencyAvailable: boolean;
   lastFailure?: {
+    failureStage: DatabaseFailureStage;
     errorType: string;
     errorCode: string;
     failedInitializationOperation: string;
@@ -131,6 +136,17 @@ function retryDelayMs(attempt: number): number {
   return Math.min(DATABASE_RETRY_MAX_DELAY_MS, exponential + jitter);
 }
 
+function failureStageForOperation(operation: string): DatabaseFailureStage {
+  if (operation === 'application_database_creation') return 'schema_compatibility';
+  if (
+    operation === 'application_collections_and_indexes' ||
+    operation.startsWith('collection_and_indexes:')
+  ) {
+    return 'index_initialization';
+  }
+  return 'connectivity';
+}
+
 function setInitializationState(
   status: DatabaseInitializationStatus,
   dependencyAvailable: boolean,
@@ -146,6 +162,7 @@ function setInitializationState(
 function logDatabaseInitializationFailure(input: {
   error: unknown;
   operation: string;
+  failureStage: DatabaseFailureStage;
   attempt: number;
   maxAttempts: number;
   retrying: boolean;
@@ -158,6 +175,7 @@ function logDatabaseInitializationFailure(input: {
       level: 'warn',
       errorType: errorType(rootError),
       errorCode: errorCode(rootError),
+      failureStage: input.failureStage,
       failedInitializationOperation: input.operation,
       retryStatus: {
         attempt: input.attempt,
@@ -297,6 +315,7 @@ async function createDatabaseConnection(previousClient: LioranDBClient | null): 
       const retrying =
         attempt < MAX_DATABASE_CONNECTION_ATTEMPTS && isTransientConnectionError(rootError);
       const lastFailure = {
+        failureStage: failureStageForOperation(failure.operation),
         errorType: errorType(rootError),
         errorCode: errorCode(rootError),
         failedInitializationOperation: failure.operation,
@@ -306,6 +325,7 @@ async function createDatabaseConnection(previousClient: LioranDBClient | null): 
       logDatabaseInitializationFailure({
         error: rootError,
         operation: failure.operation,
+        failureStage: failureStageForOperation(failure.operation),
         attempt,
         maxAttempts: MAX_DATABASE_CONNECTION_ATTEMPTS,
         retrying,

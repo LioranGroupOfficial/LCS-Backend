@@ -61,8 +61,11 @@ const PaymentSchema = new Schema<IPayment>(
     },
     planId: { type: String },
     instanceId: { type: Schema.Types.ObjectId, ref: 'ManagedDatabase', index: true },
-    razorpayOrderId: { type: String, index: true },
-    razorpayPaymentId: { type: String, index: true },
+    // These fields already have non-unique indexes in deployed databases.
+    // Keep the historical indexes untouched and declare additive, explicitly
+    // named uniqueness constraints below for new and existing deployments.
+    razorpayOrderId: { type: String },
+    razorpayPaymentId: { type: String },
     razorpaySignature: { type: String },
     razorpaySignatureVerified: { type: Boolean, default: false },
     billingMonth: { type: String },
@@ -81,8 +84,14 @@ const PaymentSchema = new Schema<IPayment>(
 PaymentSchema.index({ userId: 1, status: 1 });
 PaymentSchema.index({ userId: 1, type: 1, status: 1 });
 PaymentSchema.index({ invoiceId: 1, createdAt: -1 });
-PaymentSchema.index({ razorpayOrderId: 1 }, { unique: true, sparse: true });
-PaymentSchema.index({ razorpayPaymentId: 1 }, { unique: true, sparse: true });
+PaymentSchema.index(
+  { razorpayOrderId: 1 },
+  { name: 'razorpayOrderId_unique_sparse', unique: true, sparse: true }
+);
+PaymentSchema.index(
+  { razorpayPaymentId: 1 },
+  { name: 'razorpayPaymentId_unique_sparse', unique: true, sparse: true }
+);
 
 const Payment: Model<IPayment> = models.Payment || model<IPayment>('Payment', PaymentSchema);
 
