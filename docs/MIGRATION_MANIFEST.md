@@ -487,3 +487,42 @@ The initial failures were environmental (network access to `fonts.googleapis.com
 - Direct Next server-side database access is removed or intentionally retained behind a documented temporary BFF boundary.
 - Stale docs and missing UI routes are resolved against actual behavior, not copied into Nest by assumption.
 - Rollback keeps the Next dashboard operational until the final cutover window closes.
+
+## Frontend extraction cleanup status (2026-12-01)
+
+The matching frontend workspace is `C:\pro_projects\app-liorandb-com`; the originally requested Downloads source path is not present in the execution workspace.
+
+### Completed frontend boundary work
+
+- Added a typed frontend API boundary under `src/lib/api/` with `NEXT_PUBLIC_API_URL`, credentialed browser requests, CSRF token forwarding, normalized API errors, server-side cookie forwarding and private `no-store` requests.
+- Migrated the customer dashboard, billing, usage, database list/detail, account, account verification, support listing, authentication actions, invoice actions, notification actions, shared-hosting views and the implemented admin billing/coupon/database/hosting surfaces to Nest-backed requests.
+- Updated CSP `connect-src` to include the configured backend origin while retaining Razorpay origins.
+- Kept existing page URLs, layouts, navigation and Next API handlers for rollback.
+- Updated both application READMEs with secret-free deployment, staged cutover and rollback instructions.
+
+### Cleanup deliberately not performed
+
+No Next API handler, database model, provisioning service, payment implementation, server-only library or operational script was deleted. This is intentional: the Next API tree remains an active compatibility boundary, and the current Nest controller inventory does not yet cover every UI read contract.
+
+The following frontend surfaces still require confirmed Nest replacements before deletion:
+
+- admin customer list/detail reads;
+- audit log reads;
+- policy/legal document and acceptance reads;
+- support queue/detail and customer ticket detail/message reads;
+- shared-hosting tenant metrics/detail reads;
+- customer profile hydration;
+- stale UI callers for `/api/admin/provision`, `/api/admin/billing/invoices/generate` and `/api/customer/billing/submit-payment`.
+
+### Final inventory for this cleanup phase
+
+| Disposition | Inventory |
+|---|---|
+| Added | Frontend API client/server/session/data helpers and frontend-safe shared-hosting formatting helpers. |
+| Updated | Frontend API consumers, session-driven layouts, CSP configuration, frontend README, backend README and this manifest. |
+| Deleted | None. No file had a confirmed replacement and zero remaining callers across all route families. |
+| Retained intentionally | `src/app/api/**`, `src/lib/db/**`, authentication/payment/provisioning/control-plane libraries, scripts and all pages/components still needed for rollback or uncovered contracts. |
+
+### Deployment readiness decision
+
+Both applications may compile independently, but the architecture is **not ready for destructive cleanup or final cutover**. It is suitable for staged deployment of the implemented Nest route families only after staging verification of session cookies, CORS/CSRF, payment/webhook idempotency, provisioning races, Studio handoff, no-store credential responses and single-consumer cron behavior. Complete the read endpoints above, then repeat the route/caller audit before deleting Next backend code or removing frontend server dependencies.
