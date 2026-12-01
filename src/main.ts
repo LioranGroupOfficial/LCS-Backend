@@ -16,9 +16,16 @@ async function bootstrap() {
 
   const config = app.get(ConfigService);
   const appUrl = config.get<string>('appUrl');
-  const allowedOrigins = [appUrl, 'https://app.liorandb.com', 'https://studio.liorandb.com'].filter(Boolean);
+  const nodeEnv = config.get<string>('nodeEnv');
+  const allowedOrigins = [
+    appUrl,
+    'https://app.liorandb.com',
+    'https://studio.liorandb.com',
+    ...(nodeEnv === 'development' ? ['http://localhost:3000'] : []),
+  ].filter(Boolean);
   app.enableCors({
     credentials: true,
+    allowedHeaders: ['Accept', 'Content-Type', 'X-CSRF-Token', 'Idempotency-Key', 'Cache-Control', 'Pragma'],
     origin: (origin, callback) => {
       if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
       return callback(new Error('Origin not allowed'), false);

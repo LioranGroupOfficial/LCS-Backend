@@ -46,6 +46,7 @@ export class AuthController {
 
   @Post('signup')
   async signup(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: unknown) {
+    this.sessions.ensureCsrfToken(res);
     const limited = this.rateLimit.check('signup', this.ip(req));
     if (!limited.allowed) return this.withStatus(res, 429, { error: 'Too many signup attempts. Please try again later.' });
     const parsed = SignupSchema.safeParse(body);
@@ -63,6 +64,7 @@ export class AuthController {
 
   @Post('login')
   async login(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: unknown) {
+    this.sessions.ensureCsrfToken(res);
     const limited = this.rateLimit.check('login', this.ip(req));
     if (!limited.allowed) return this.withStatus(res, 429, { error: 'Too many login attempts. Please try again later.' });
     const parsed = LoginSchema.safeParse(body);
@@ -107,6 +109,7 @@ export class AuthController {
 
   @Post('forgot-password')
   async forgotPassword(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: unknown) {
+    this.sessions.ensureCsrfToken(res);
     const limited = this.rateLimit.check('forgot_password', this.ip(req));
     if (!limited.allowed) return { success: true };
     const parsed = ForgotPasswordSchema.safeParse(body);
@@ -117,6 +120,7 @@ export class AuthController {
 
   @Post('reset-password')
   async resetPassword(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: unknown) {
+    this.sessions.ensureCsrfToken(res);
     const limited = this.rateLimit.check('reset_password', this.ip(req));
     if (!limited.allowed) return this.withStatus(res, 429, { error: 'Too many attempts. Please try again later.' });
     const parsed = ResetPasswordSchema.safeParse(body);

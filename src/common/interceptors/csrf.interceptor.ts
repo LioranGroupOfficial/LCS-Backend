@@ -6,11 +6,21 @@ import { AppError } from '../errors';
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const SAFE_TOKEN = /^[A-Fa-f0-9]{64}$/;
 
+function allowedOrigins(): Set<string> {
+  return new Set([
+    process.env.APP_URL,
+    'https://app.liorandb.com',
+    'https://studio.liorandb.com',
+    ...(process.env.NODE_ENV === 'development' ? ['http://localhost:3000'] : []),
+  ].filter((origin): origin is string => Boolean(origin)));
+}
+
 @Injectable()
 export class CsrfInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const req = context.switchToHttp().getRequest<Request>();
-    if (MUTATING_METHODS.has(req.method) && this.hasSessionCookie(req) && !this.isValidRequest(req)) {
+    const browserStateChangingRequest = this.hasSessionCookie(req) || Boolean(req.get('origin') || req.get('referer'));
+    if (MUTATING_METHODS.has(req.method) && browserStateChangingRequest && !this.isValidRequest(req)) {
       throw new AppError('CSRF validation failed.', 403, 'CSRF_INVALID');
     }
     return next.handle();
@@ -21,13 +31,13 @@ export class CsrfInterceptor implements NestInterceptor {
   }
 
   private isValidRequest(req: Request): boolean {
-    const allowedOrigins = new Set([process.env.APP_URL, 'https://app.liorandb.com', 'https://studio.liorandb.com'].filter(Boolean));
+    const origins = allowedOrigins();
     const origin = req.get('origin');
-    if (origin && allowedOrigins.has(origin)) return true;
+    if (origin && origins.has(origin)) return true;
     const referer = req.get('referer');
     if (referer) {
       try {
-        if (allowedOrigins.has(new URL(referer).origin)) return true;
+        if (origins.has(new URL(referer).origin)) return true;
       } catch {
         return false;
       }
