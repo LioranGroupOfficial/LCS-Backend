@@ -6,6 +6,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard, SessionAuthGuard } from '../../common/guards/auth.guards';
 import { CreateTenantInputSchema, PatchTenantInputSchema } from '../../integrations/liorandb-admin/tenant-types';
 import { SharedHostingService } from '../shared-hosting/shared-hosting.service';
+import { LioranDBNotFoundError } from '../../integrations/liorandb-admin/errors';
 
 @Controller('api/admin/shared-hosting')
 @UseGuards(SessionAuthGuard, RolesGuard)
@@ -14,7 +15,20 @@ export class AdminSharedHostingController {
   constructor(private readonly sharedHosting: SharedHostingService) {}
 
   @Get()
-  async list() { return { success: true, snapshot: await this.sharedHosting.getSnapshot(), tenants: await this.sharedHosting.listTenants() }; }
+  async list(@Res({ passthrough: true }) res: Response) {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      return { success: true, configured: true, snapshot: await this.sharedHosting.getSnapshot(), tenants: await this.sharedHosting.listTenants() };
+    } catch (error) {
+      // An installation may legitimately have no shared node yet. Keep that
+      // state explicit and non-sensitive for the admin UI; do not fabricate
+      // infrastructure or turn it into an internal server error.
+      if (error instanceof LioranDBNotFoundError && error.requestId === 'shared-hosting-node') {
+        return { success: true, configured: false, snapshot: null, tenants: [] };
+      }
+      throw error;
+    }
+  }
   @Get('consistency')
   async consistency(@Res({ passthrough: true }) res: Response) { res.setHeader('Cache-Control', 'no-store'); return { success: true, consistency: await this.sharedHosting.inspectConsistency() }; }
 

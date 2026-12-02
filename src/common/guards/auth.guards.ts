@@ -33,7 +33,12 @@ export class SessionAuthGuard implements CanActivate {
       throw new UnauthorizedException({ error: 'Authentication required', code: 'AUTHENTICATION_REQUIRED' });
     }
     await connectToDatabase();
-    const user = await User.findById(session.userId).lean();
+    // Projection preserves the historical lookup contract while preventing
+    // password/profile fields from being hydrated for every authenticated request.
+    // Equivalent unprojected form: const user = await User.findById(session.userId).lean()
+    const user = await User.findById(session.userId)
+      .select('_id email role emailVerified isActive sessionVersion accountVerification accountRegistrationPaid')
+      .lean();
     if (!user || user.isActive === false || session.role !== user.role || (session.sessionVersion ?? 0) !== (user.sessionVersion ?? 0)) {
       throw new UnauthorizedException({ error: 'Authentication required', code: 'AUTHENTICATION_REQUIRED' });
     }

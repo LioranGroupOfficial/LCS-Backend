@@ -14,6 +14,9 @@ const DATABASE_RETRY_MAX_DELAY_MS = 2_000;
 type DatabaseInitializationStatus = 'not_started' | 'initializing' | 'ready' | 'failed';
 export type DatabaseFailureStage =
   | 'connectivity'
+  | 'authentication'
+  | 'configuration'
+  | 'storage_pressure'
   | 'schema_compatibility'
   | 'index_initialization';
 
@@ -67,11 +70,15 @@ declare global {
   var __liorandbPromise: Promise<LioranDBClient> | null;
   var __liorandbDb: Db | null;
   var __liorandbInitialization: DatabaseInitializationSnapshot;
+  var __liorandbGeneration: number;
+  var __liorandbInvalidationPromise: Promise<void> | null;
 }
 
 global.__liorandbClient ??= null;
 global.__liorandbPromise ??= null;
 global.__liorandbDb ??= null;
+global.__liorandbGeneration ??= 0;
+global.__liorandbInvalidationPromise ??= null;
 global.__liorandbInitialization ??= {
   status: 'not_started',
   dependencyAvailable: false,
@@ -107,6 +114,62 @@ function errorCode(error: unknown): string {
   return typeof code === 'string' && code ? code : DRIVER_ERROR_CODES.UNKNOWN;
 }
 
+function errorCategory(error: unknown): string {
+  const category = errorLike(error).category;
+  return typeof category === 'string' ? category : '';
+}
+
+function errorServerCode(error: unknown): string {
+  const serverCode = error && typeof error === 'object' ? (error as { serverCode?: unknown }).serverCode : undefined;
+  return typeof serverCode === 'string' ? serverCode : '';
+}
+
+function unwrapCause(error: unknown): unknown {
+  let current = error;
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (!current || typeof current !== 'object') return current;
+    const cause = (current as { cause?: unknown }).cause;
+    if (!cause) return current;
+    current = cause;
+  }
+  return current;
+}
+
+export function isDatabaseAuthenticationError(error: unknown): boolean {
+  const root = unwrapCause(error);
+  const code = errorCode(root);
+  const serverCode = errorServerCode(root);
+  const category = errorCategory(root);
+  return (
+    category === 'authentication' ||
+    code === 'LDB_AUTH_REQUIRED' ||
+    code === 'LDB_AUTH_INVALID_CREDENTIALS' ||
+    code === 'LDB_SESSION_EXPIRED' ||
+    serverCode === 'AUTHENTICATION_REQUIRED' ||
+    serverCode === 'INVALID_CREDENTIALS' ||
+    serverCode === 'ACCESS_TOKEN_EXPIRED' ||
+    serverCode === 'SESSION_REVOKED'
+  );
+}
+
+export function isDatabaseStoragePressureError(error: unknown): boolean {
+  const root = unwrapCause(error);
+  const code = errorCode(root);
+  const serverCode = errorServerCode(root);
+  return (
+    code === 'LDB_STORAGE_FULL' ||
+    code === 'LDB_STORAGE_PRESSURE' ||
+    code === 'LDB_STORAGE_UNAVAILABLE' ||
+    code === 'LDB_STORAGE_RECOVERING' ||
+    code === 'LDB_STORAGE_QUOTA_EXCEEDED' ||
+    ['STORAGE_FULL', 'STORAGE_PRESSURE', 'STORAGE_UNAVAILABLE', 'STORAGE_RECOVERING', 'STORAGE_QUOTA_EXCEEDED'].includes(serverCode)
+  );
+}
+
+export function databaseErrorCode(error: unknown): string {
+  return errorCode(unwrapCause(error));
+}
+
 function unwrapDatabaseError(error: unknown): unknown {
   let current = error;
   for (let depth = 0; depth < 4; depth += 1) {
@@ -117,6 +180,7 @@ function unwrapDatabaseError(error: unknown): unknown {
 }
 
 function isTransientConnectionError(error: unknown): boolean {
+  if (isDatabaseAuthenticationError(error) || isDatabaseStoragePressureError(error)) return false;
   const details = errorLike(unwrapDatabaseError(error));
   const code = typeof details.code === 'string' ? details.code : '';
   const category = typeof details.category === 'string' ? details.category : '';
@@ -145,6 +209,14 @@ function failureStageForOperation(operation: string): DatabaseFailureStage {
     return 'index_initialization';
   }
   return 'connectivity';
+}
+
+function failureStageForError(error: unknown, operation: string): DatabaseFailureStage {
+  if (isDatabaseAuthenticationError(error)) return 'authentication';
+  if (isDatabaseStoragePressureError(error)) return 'storage_pressure';
+  const code = databaseErrorCode(error);
+  if (code === DRIVER_ERROR_CODES.CONFIG_INVALID_URI || errorType(error) === 'ConfigurationError') return 'configuration';
+  return failureStageForOperation(operation);
 }
 
 function setInitializationState(
@@ -275,10 +347,11 @@ export async function connectToDatabase(): Promise<{ client: LioranDBClient; db:
 
   if (!global.__liorandbPromise) {
     const previousClient = global.__liorandbClient;
+    const generation = global.__liorandbGeneration;
     global.__liorandbClient = null;
     global.__liorandbDb = null;
     setInitializationState('initializing', Boolean(previousClient?.isConnected()));
-    global.__liorandbPromise = createDatabaseConnection(previousClient);
+    global.__liorandbPromise = createDatabaseConnection(previousClient, generation);
   }
 
   // Every concurrent caller waits on the same attempt. An older caller must
@@ -301,11 +374,14 @@ export async function connectToDatabase(): Promise<{ client: LioranDBClient; db:
   }
 }
 
-async function createDatabaseConnection(previousClient: LioranDBClient | null): Promise<LioranDBClient> {
+async function createDatabaseConnection(previousClient: LioranDBClient | null, generation: number): Promise<LioranDBClient> {
   let staleClient = previousClient;
   for (let attempt = 1; attempt <= MAX_DATABASE_CONNECTION_ATTEMPTS; attempt += 1) {
     try {
-      return await createDatabaseConnectionAttempt(staleClient);
+      if (generation !== global.__liorandbGeneration) {
+        throw new ConnectionError('Database connection attempt was superseded.');
+      }
+      return await createDatabaseConnectionAttempt(staleClient, generation);
     } catch (error) {
       const failure =
         error instanceof DatabaseAttemptError
@@ -315,7 +391,7 @@ async function createDatabaseConnection(previousClient: LioranDBClient | null): 
       const retrying =
         attempt < MAX_DATABASE_CONNECTION_ATTEMPTS && isTransientConnectionError(rootError);
       const lastFailure = {
-        failureStage: failureStageForOperation(failure.operation),
+        failureStage: failureStageForError(rootError, failure.operation),
         errorType: errorType(rootError),
         errorCode: errorCode(rootError),
         failedInitializationOperation: failure.operation,
@@ -325,7 +401,7 @@ async function createDatabaseConnection(previousClient: LioranDBClient | null): 
       logDatabaseInitializationFailure({
         error: rootError,
         operation: failure.operation,
-        failureStage: failureStageForOperation(failure.operation),
+        failureStage: failureStageForError(rootError, failure.operation),
         attempt,
         maxAttempts: MAX_DATABASE_CONNECTION_ATTEMPTS,
         retrying,
@@ -341,7 +417,7 @@ async function createDatabaseConnection(previousClient: LioranDBClient | null): 
   throw new ConnectionError('Database service is temporarily unavailable. Please try again.');
 }
 
-async function createDatabaseConnectionAttempt(previousClient: LioranDBClient | null): Promise<LioranDBClient> {
+async function createDatabaseConnectionAttempt(previousClient: LioranDBClient | null, generation: number): Promise<LioranDBClient> {
   let client: LioranDBClient | null = null;
   let operation = 'database_connection';
   try {
@@ -356,14 +432,15 @@ async function createDatabaseConnectionAttempt(previousClient: LioranDBClient | 
     const uri = resolveLioranDBUri();
     const parsed = parseConnectionString(uri);
     const targetDbName = parsed.database || 'lcs';
-    const isTls =
-      parsed.scheme === 'liorandb+https' ||
-      parsed.scheme === 'https' ||
-      parsed.port === 443 ||
-      parsed.port === 8443 ||
-      (!parsed.isLoopbackHost && !uri.includes('127.0.0.1') && !uri.includes('localhost'));
-
-    const transport = (process.env.LIORANDB_TRANSPORT as 'grpc' | 'http' | 'auto') || 'grpc';
+    // Let the driver derive TLS for HTTP-capable schemes. Supplying a forced
+    // `tls: true` for an explicit liorandb+http URI creates a configuration
+    // contradiction. Direct grpc URIs still need an explicit remote TLS choice.
+    const isTls = parsed.scheme === 'grpc' && !parsed.isLoopbackHost ? true : undefined;
+    const requestedTransport = (process.env.LIORANDB_TRANSPORT || 'grpc').trim().toLowerCase();
+    if (!['grpc', 'http', 'auto', 'lwp'].includes(requestedTransport)) {
+      throw new ConfigurationError('LIORANDB_TRANSPORT must be one of grpc, http, auto, or lwp.');
+    }
+    const transport = requestedTransport as 'grpc' | 'http' | 'auto' | 'lwp';
     const allowHttpFallback = process.env.LIORANDB_ALLOW_HTTP_FALLBACK === 'true';
 
     operation = 'database_connection';
@@ -399,14 +476,24 @@ async function createDatabaseConnectionAttempt(previousClient: LioranDBClient | 
     }
 
     const db = client.db(targetDbName);
-    global.__liorandbClient = client;
-    global.__liorandbDb = db;
+
+    // Channel readiness is not authentication. Probe the document service
+    // explicitly so a gRPC proxy/server that drops bearer metadata cannot
+    // leave the singleton marked ready for later FindOne calls.
+    operation = 'authenticated_document_probe';
+    await db.collection('__liorandb_auth_probe__').findOne({ _id: '__liorandb_auth_probe__' });
 
     if (targetDbName === 'lcs') {
       operation = 'application_collections_and_indexes';
       const { initConnexusCollectionsAndIndexes } = await import('./index');
       await initConnexusCollectionsAndIndexes(db);
     }
+
+    if (generation !== global.__liorandbGeneration) {
+      throw new ConnectionError('Database connection was superseded before it became ready.');
+    }
+    global.__liorandbClient = client;
+    global.__liorandbDb = db;
 
     setInitializationState('ready', true);
     return client;
@@ -446,23 +533,61 @@ export async function getLioranDBClient(): Promise<LioranDBClient> {
 }
 
 /**
+ * Discards a client after an operation proves that its authentication state is
+ * unusable. The failed request is not replayed; the next request performs one
+ * bounded, synchronized initialization attempt.
+ */
+export async function invalidateDatabaseConnection(error?: unknown): Promise<void> {
+  if (global.__liorandbInvalidationPromise) {
+    return global.__liorandbInvalidationPromise;
+  }
+
+  const client = global.__liorandbClient;
+  global.__liorandbGeneration += 1;
+  global.__liorandbClient = null;
+  global.__liorandbDb = null;
+  global.__liorandbPromise = null;
+  setInitializationState('failed', false, {
+    failureStage: failureStageForError(error, 'runtime_database_operation'),
+    errorType: errorType(unwrapCause(error)),
+    errorCode: databaseErrorCode(error),
+    failedInitializationOperation: 'runtime_database_operation',
+    dependencyAvailable: false,
+  });
+  global.__liorandbInvalidationPromise = (async () => {
+    if (!client) return;
+    try {
+      await client.close();
+    } catch {
+      // The client is already discarded; close failure must not block recovery.
+    }
+  })();
+  try {
+    await global.__liorandbInvalidationPromise;
+  } finally {
+    global.__liorandbInvalidationPromise = null;
+  }
+}
+
+/**
  * Cleanly closes the active database client connection (for scripts and tests).
  */
 export async function disconnectFromDatabase(): Promise<void> {
-  if (global.__liorandbClient) {
+  const client = global.__liorandbClient;
+  global.__liorandbGeneration += 1;
+  global.__liorandbClient = null;
+  global.__liorandbPromise = null;
+  global.__liorandbDb = null;
+  setInitializationState('not_started', false);
+
+  if (client) {
     try {
-      await global.__liorandbClient.close();
+      await client.close();
     } catch {
       // Ignore close errors
     }
   }
 
-  // Clear all references even when the client already died or a connection
-  // attempt is still pending. This lets the next request start a fresh login.
-  global.__liorandbClient = null;
-  global.__liorandbPromise = null;
-  global.__liorandbDb = null;
-  setInitializationState('not_started', false);
 }
 
 /**

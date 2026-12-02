@@ -456,6 +456,16 @@ export function applyProjectionToDoc(doc: any, parsed: ParsedProjection): any {
   return doc;
 }
 
+function cloneQueryValue(value: any): any {
+  if (value instanceof ObjectId) return new ObjectId(value);
+  if (value instanceof Date) return new Date(value.getTime());
+  if (Array.isArray(value)) return value.map(cloneQueryValue);
+  if (!value || typeof value !== 'object') return value;
+  const clone: Record<string, any> = {};
+  for (const [key, nested] of Object.entries(value)) clone[key] = cloneQueryValue(nested);
+  return clone;
+}
+
 /**
  * In-memory document matching engine supporting MongoDB operators (used for tests only).
  */
@@ -830,6 +840,19 @@ export function isTransientError(err: any): boolean {
   const serverCode = String(err.serverCode || '');
   const category = String(err.category || '');
   const msg = String(err.message || '').toLowerCase();
+
+  // Authentication and storage-pressure failures are operationally distinct
+  // from transient overload. Retrying them can amplify an outage or turn a
+  // database incident into a credential incident.
+  if (
+    category === 'authentication' ||
+    ['LDB_AUTH_REQUIRED', 'LDB_AUTH_INVALID_CREDENTIALS', 'LDB_SESSION_EXPIRED'].includes(code) ||
+    ['AUTHENTICATION_REQUIRED', 'INVALID_CREDENTIALS', 'ACCESS_TOKEN_EXPIRED', 'SESSION_REVOKED'].includes(serverCode) ||
+    ['LDB_STORAGE_FULL', 'LDB_STORAGE_PRESSURE', 'LDB_STORAGE_UNAVAILABLE', 'LDB_STORAGE_RECOVERING', 'LDB_STORAGE_QUOTA_EXCEEDED'].includes(code) ||
+    ['STORAGE_FULL', 'STORAGE_PRESSURE', 'STORAGE_UNAVAILABLE', 'STORAGE_RECOVERING', 'STORAGE_QUOTA_EXCEEDED'].includes(serverCode)
+  ) {
+    return false;
+  }
 
   return (
     status === 429 ||
@@ -1572,7 +1595,12 @@ export class Model<T = any> {
 
     if (isMemoryModeEnabled()) {
       const store = getMemoryCollection(this.databaseName, this.collectionName);
-      let docs = Array.from(store.values()).filter((d) => matchesFilter(d, normFilter));
+      // Query projections must not mutate the backing test store. This keeps
+      // the offline harness faithful to remote projection semantics and
+      // prevents a `/me` read from removing passwordHash from a later login.
+      let docs = Array.from(store.values())
+        .filter((d) => matchesFilter(d, normFilter))
+        .map((d) => cloneQueryValue(d));
 
       if (params.sort) {
         docs.sort((a, b) => {

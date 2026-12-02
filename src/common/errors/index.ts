@@ -87,8 +87,18 @@ export function createApiError(error: unknown): Response {
 
     if (category === 'authentication' || code === DRIVER_ERROR_CODES.AUTH_INVALID_CREDENTIALS || code === DRIVER_ERROR_CODES.AUTH_REQUIRED) {
       return Response.json(
-        { error: 'AuthenticationFailed', message: 'Database authentication failed.', code: 'AUTH_FAILED' },
-        { status: 401 }
+        { error: 'DatabaseUnavailable', message: 'Database service is currently unavailable. Please try again.', code: 'DATABASE_AUTHENTICATION_UNAVAILABLE' },
+        { status: 503 }
+      );
+    }
+
+    if (
+      ['LDB_STORAGE_FULL', 'LDB_STORAGE_PRESSURE', 'LDB_STORAGE_UNAVAILABLE', 'LDB_STORAGE_RECOVERING', 'LDB_STORAGE_QUOTA_EXCEEDED'].includes(code) ||
+      ['STORAGE_FULL', 'STORAGE_PRESSURE', 'STORAGE_UNAVAILABLE', 'STORAGE_RECOVERING', 'STORAGE_QUOTA_EXCEEDED'].includes(String((driverErr as { serverCode?: unknown }).serverCode || ''))
+    ) {
+      return Response.json(
+        { error: 'DatabaseUnavailable', message: 'Database service is temporarily under storage pressure. Please try again later.', code: 'DATABASE_STORAGE_PRESSURE' },
+        { status: 503 }
       );
     }
 

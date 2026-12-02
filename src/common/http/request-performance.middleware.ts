@@ -1,6 +1,6 @@
 import { Injectable, NestMiddleware } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
-import { createRequestPerformanceContext, runWithRequestPerformanceContext } from '../../database/performance';
+import { createRequestPerformanceContext, getRequestPerformanceSnapshot, runWithRequestPerformanceContext } from '../../database/performance';
 import { StructuredLogger } from '../logging/structured-logger.service';
 
 @Injectable()
@@ -15,6 +15,7 @@ export class RequestPerformanceMiddleware implements NestMiddleware {
       const configuredThreshold = Number(process.env.SLOW_REQUEST_LOG_MS || 500);
       const thresholdMs = Number.isFinite(configuredThreshold) && configuredThreshold > 0 ? configuredThreshold : 500;
       if (durationMs < thresholdMs && context.databaseOperationCount < 6) return;
+      const database = getRequestPerformanceSnapshot();
 
       this.logger.log({
         event: 'request_performance',
@@ -23,9 +24,10 @@ export class RequestPerformanceMiddleware implements NestMiddleware {
         route: req.route?.path || req.path,
         statusCode: res.statusCode,
         durationMs,
-        databaseOperationCount: context.databaseOperationCount,
-        databaseDurationMs: context.databaseDurationMs,
-        slowQueryCategories: Array.from(context.slowQueryCategories).slice(0, 10),
+        databaseOperation: database.databaseOperation,
+        databaseOperationCount: database.databaseOperationCount,
+        databaseDurationMs: database.databaseDurationMs,
+        slowQueryCategories: database.slowQueryCategories,
       }, 'RequestPerformance');
     });
 

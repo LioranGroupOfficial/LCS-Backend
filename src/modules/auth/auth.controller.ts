@@ -31,7 +31,9 @@ export class AuthController {
     if (!session?.userId) return { authenticated: false, csrfToken };
 
     await connectToDatabase();
-    const user = await User.findById(session.userId).lean();
+    const user = await User.findById(session.userId)
+      .select('_id email role emailVerified isActive accountVerification accountRegistrationPaid')
+      .lean();
     if (!user || user.isActive === false) return { authenticated: false, csrfToken };
     return {
       authenticated: true,

@@ -16,7 +16,9 @@ process.env.RAZORPAY_KEY_ID = 'test_key_id';
 process.env.RAZORPAY_KEY_SECRET = 'test_payment_secret';
 process.env.RAZORPAY_WEBHOOK_SECRET = 'test-webhook-secret';
 process.env.CRON_SECRET = 'test-cron-secret';
-process.env.SMTP_PORT = '2525';
+// The application requires STARTTLS on the supported SMTP port even in the
+// isolated harness; no SMTP connection is made by these tests.
+process.env.SMTP_PORT = '587';
 process.env.SMTP_FROM_EMAIL = 'test@example.invalid';
 
 for (const key of [

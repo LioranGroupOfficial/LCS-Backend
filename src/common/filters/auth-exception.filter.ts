@@ -3,6 +3,9 @@ import type { Response } from 'express';
 import type { Request } from 'express';
 import { AccountVerificationRequiredError, AppError } from '../errors';
 import { StructuredLogger } from '../logging/structured-logger.service';
+import { getRequestPerformanceSnapshot } from '../../database/performance';
+import { isDatabaseAuthenticationError, isDatabaseStoragePressureError } from '../../database/connection';
+import { LioranDBAdminError } from '../../integrations/liorandb-admin/errors';
 
 const MAX_DIAGNOSTIC_TEXT_LENGTH = 2_000;
 
@@ -50,6 +53,31 @@ function errorDetails(error: unknown): Record<string, unknown> {
   };
 }
 
+function databaseDependencyFailure(error: unknown): { status: number; code: string; message: string } | undefined {
+  if (isDatabaseAuthenticationError(error)) {
+    return { status: 503, code: 'DATABASE_AUTHENTICATION_UNAVAILABLE', message: 'Database service is currently unavailable. Please try again.' };
+  }
+  if (isDatabaseStoragePressureError(error)) {
+    return { status: 503, code: 'DATABASE_STORAGE_PRESSURE', message: 'Database service is temporarily under storage pressure. Please try again later.' };
+  }
+
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current; depth += 1) {
+    const value = current && typeof current === 'object' ? (current as Record<string, unknown>) : {};
+    const category = typeof value.category === 'string' ? value.category : '';
+    const code = typeof value.code === 'string' ? value.code : '';
+    if (['network', 'server-unavailable', 'timeout'].includes(category) || /^(LDB_(CONNECTION|SERVER|REQUEST_TIMEOUT)|CONNECTION_|SERVER_)/u.test(code)) {
+      return {
+        status: category === 'timeout' || code === 'LDB_REQUEST_TIMEOUT' ? 504 : 503,
+        code: category === 'timeout' || code === 'LDB_REQUEST_TIMEOUT' ? 'DATABASE_TIMEOUT' : 'DATABASE_UNAVAILABLE',
+        message: 'Database service is currently unavailable. Please try again.',
+      };
+    }
+    current = value.cause;
+  }
+  return undefined;
+}
+
 @Catch()
 export class AuthExceptionFilter implements ExceptionFilter {
   constructor(private readonly logger: StructuredLogger) {}
@@ -58,11 +86,15 @@ export class AuthExceptionFilter implements ExceptionFilter {
     const response = host.switchToHttp().getResponse<Response>();
     const request = host.switchToHttp().getRequest<Request>();
     const requestId = request?.correlationId;
+    const dependencyFailure = databaseDependencyFailure(error);
     const status = typeof (error as { getStatus?: () => number })?.getStatus === 'function'
       ? (error as { getStatus: () => number }).getStatus()
       : error instanceof AppError
         ? error.statusCode
-        : 500;
+        : error instanceof LioranDBAdminError
+          ? error.statusCode
+            : dependencyFailure?.status ?? 500;
+    const performance = getRequestPerformanceSnapshot();
 
     if (status >= 500) {
       this.logger.error(
@@ -73,6 +105,10 @@ export class AuthExceptionFilter implements ExceptionFilter {
           route: request?.route?.path || request?.path,
           httpStatus: status,
           requestDurationMs: Math.max(0, Date.now() - Number(response?.locals?.requestStartedAt || Date.now())),
+          databaseOperation: performance.databaseOperation,
+          databaseOperationCount: performance.databaseOperationCount,
+          databaseDurationMs: performance.databaseDurationMs,
+          slowQueryCategories: performance.slowQueryCategories,
           ...errorDetails(error),
         },
         undefined,
@@ -87,6 +123,14 @@ export class AuthExceptionFilter implements ExceptionFilter {
     }
     if (error instanceof AppError) {
       response.status(error.statusCode).json({ error: error.message, code: error.code, ...(requestId ? { requestId } : {}) });
+      return;
+    }
+    if (error instanceof LioranDBAdminError) {
+      response.status(error.statusCode).json({ error: error.safeMessage, code: error.code, ...(requestId ? { requestId } : {}) });
+      return;
+    }
+    if (dependencyFailure) {
+      response.status(dependencyFailure.status).json({ error: dependencyFailure.message, code: dependencyFailure.code, ...(requestId ? { requestId } : {}) });
       return;
     }
     const body = (error as { getResponse?: () => unknown })?.getResponse?.();
