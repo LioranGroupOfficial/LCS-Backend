@@ -18,7 +18,16 @@ export class AdminSharedHostingController {
   async list(@Res({ passthrough: true }) res: Response) {
     res.setHeader('Cache-Control', 'private, no-store');
     try {
-      return { success: true, configured: true, snapshot: await this.sharedHosting.getSnapshot(), tenants: await this.sharedHosting.listTenants() };
+      const tenants = typeof (this.sharedHosting as any).listStoredTenantMetadata === 'function'
+        ? await this.sharedHosting.listStoredTenantMetadata()
+        : [];
+      let snapshot: Awaited<ReturnType<SharedHostingService['getSnapshot']>> | null = null;
+      try { snapshot = await this.sharedHosting.getSnapshot(); }
+      catch (error) {
+        if (error instanceof LioranDBNotFoundError && error.requestId === 'shared-hosting-node') throw error;
+        /* live data-plane state is optional */
+      }
+      return { success: true, configured: true, snapshot, tenants };
     } catch (error) {
       // An installation may legitimately have no shared node yet. Keep that
       // state explicit and non-sensitive for the admin UI; do not fabricate

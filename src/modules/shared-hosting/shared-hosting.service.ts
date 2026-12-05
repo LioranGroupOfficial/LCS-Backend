@@ -248,6 +248,27 @@ export async function listSharedTenants(): Promise<RustTenant[]> {
   return client.listSharedTenants();
 }
 
+/** Control-plane view used by dashboards. It deliberately never contacts Rust. */
+export async function listStoredSharedTenantMetadata(): Promise<Array<Record<string, unknown>>> {
+  await connectToDatabase();
+  const records = await ManagedDatabase.find({
+    $or: [{ type: 'shared' }, { planId: FREE_SHARED_PLAN_ID }],
+    status: { $nin: ['TERMINATED', 'DELETED'] },
+  }).sort({ createdAt: -1 }).lean<IManagedDatabase[]>();
+  return records.map((record) => ({
+    tenant_id: getManagedSharedTenantId(record) || record._id.toString(),
+    external_owner_id: record.customerId.toString(),
+    database_name: record.name,
+    plan: record.planId,
+    status: record.status,
+    storage_used_bytes: record.storageUsedBytes ?? 0,
+    storage_quota_bytes: record.storageQuotaBytes ?? 0,
+    created_at: record.createdAt?.getTime() ?? Date.now(),
+    customer: null,
+    health: { status: 'unknown', reachable: false, checkedAt: null },
+  }));
+}
+
 export interface SharedHostingConsistencyIssue {
   code: string;
   severity: 'WARNING' | 'ERROR';
@@ -1138,6 +1159,7 @@ export class SharedHostingService {
   getContext() { return getSharedHostingContext(); }
   getSnapshot() { return getSharedHostingSnapshot(); }
   listTenants() { return listSharedTenants(); }
+  listStoredTenantMetadata() { return listStoredSharedTenantMetadata(); }
   inspectConsistency() { return inspectSharedHostingConsistency(); }
   listOwned(ownerId: string, includeUsage = false) { return listOwnedSharedTenants(ownerId, includeUsage); }
   getOwned(ownerId: string, tenantId: string, includeUsage = true) { return getOwnedSharedTenant(ownerId, tenantId, includeUsage); }

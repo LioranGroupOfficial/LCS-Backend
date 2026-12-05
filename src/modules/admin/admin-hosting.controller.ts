@@ -9,15 +9,17 @@ import { LioranDBAdminClient } from '../../integrations/liorandb-admin/client';
 import { isLocalhost, normalizeControlPlaneUrl, resolveControlPlaneEndpoint } from '../../integrations/liorandb-admin/url';
 import { HostingReconciliationService } from '../hosting/reconciliation.service';
 import { pageResult, parsePageParams } from '../../common/http/pagination';
+import { ManagedInstanceHealthService } from '../hosting/managed-instance-health.service';
 
 @Controller('api/admin/hosting')
 @UseGuards(SessionAuthGuard, RolesGuard)
 @Roles('admin')
 export class AdminHostingController {
-  constructor(private readonly reconciliation: HostingReconciliationService) {}
+  constructor(private readonly reconciliation: HostingReconciliationService, private readonly health: ManagedInstanceHealthService) {}
 
   @Get()
-  async list(@Query() query: Record<string, unknown>) { await this.reconciliation.reconcile({ force: true }); await connectToDatabase(); const page = parsePageParams(query, 100); const nodes = await HostingNode.find().sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit + 1).lean(); const result = pageResult(nodes, page); return { success: true, nodes: result.items.map((node) => safeNodeView(node)), pagination: result.pagination }; }
+  async list(@Query() query: Record<string, unknown>) { await connectToDatabase(); const page = parsePageParams(query, 100); const nodes = await HostingNode.find().sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit + 1).lean(); const result = pageResult(nodes, page); return { success: true, nodes: result.items.map((node) => safeNodeView(node)), pagination: result.pagination }; }
+  @Get(':id/health') async healthCheck(@Param('id') id: string, @Query('force') force?: string) { return { success: true, health: await this.health.checkNode(id, force === 'true') }; }
   @Get(':id') async get(@Param('id') id: string, @Res({ passthrough: true }) res: Response) { const node = await HostingNode.findById(id).lean(); if (!node) return this.fail(res, 404, { error: 'Hosting node not found' }); return { success: true, node: safeNodeView(node) }; }
 
   @Post('test')
