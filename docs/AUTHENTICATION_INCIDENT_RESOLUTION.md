@@ -18,7 +18,11 @@ The Nest login implementation itself already queried the submitted normalized em
 
 The state-changing CSRF interceptor runs before the controller. A clean browser has no CSRF cookie, so a direct cross-origin login/signup mutation is rejected unless the client first calls unauthenticated `GET /api/auth/me` and sends the returned token in `X-CSRF-Token`. The frontend client already had the bootstrap mechanism, but login did not make the authoritative hydration contract explicit and the security tests did not model the bootstrap sequence. The repaired login path always performs the bootstrap through the API client and always hydrates identity from `/api/auth/me` after login.
 
-No production request, production credential, production database, or live browser profile was used; the exact production reproduction remains a staging/runtime verification item.
+The additional HAR evidence was traced to the frontend artifact path. Next loads `.env.local` during builds, and this repository's `.env.local` contained a loopback `NEXT_PUBLIC_API_URL`. Before the repair, the production client bundle resolved API calls to the loopback origin and the generated CSP `connect-src` also allowed that loopback origin rather than `https://api.liorandb.com`. A production browser can therefore show no API request at all when that artifact is served outside the developer machine. The frontend now rejects loopback API configuration when `NODE_ENV=production`, and `next.config.ts` derives the production CSP API origin from the same guarded resolver.
+
+The live production login page was inspected in a fresh Playwright context with deliberately invalid synthetic input. It hydrated without page/runtime errors, performed `GET /api/auth/me`, then performed `POST /api/auth/login`, and received the expected 401 response and CSRF cookie. This proves the currently served page can execute the request path; the original zero-request HAR was from a pre-submit/stale execution path or artifact. No production credential was submitted.
+
+The repaired login page explicitly waits for unauthenticated CSRF bootstrap before enabling submit, captures the current controlled input values, and hydrates identity from a subsequent authoritative `/api/auth/me`. Authentication-generation cancellation preserves the CSRF token across the transition, avoiding a login/bootstrap race.
 
 ## 2. Defects identified and fixed
 
@@ -78,6 +82,8 @@ Backend:
 Frontend:
 
 - `src/app/(auth)/login/page.tsx`
+- `src/lib/api/client.ts`
+- `next.config.ts`
 - `src/lib/auth/guards.ts`
 - `src/app/api/account-verification/confirm/route.ts`
 - `src/app/api/account-verification/status/route.ts`
@@ -99,6 +105,8 @@ Executed successfully:
 - Frontend `npm run typecheck`: passed.
 - Frontend focused Jest auth tests: 2 suites, 12 tests passed.
 - Frontend `npm run build`: passed.
+
+The fresh-browser Playwright smoke run against the local frontend verified clean-context CSRF bootstrap, absence of page/runtime exceptions, and that the login form emitted a real request to the configured NestJS endpoint. It could not complete a synthetic successful login because the disposable Nest process still requires a real LioranDB connection in `connectToDatabase()`; enabling the model adapter's in-memory store does not replace that connection initializer. No production database or credentials were used. The full ten-scenario browser matrix remains blocked on a disposable backend that provides a supported isolated database or a test-only HTTP stub beneath the API boundary.
 
 The browser-level ten-scenario matrix was not run against a disposable live backend because no isolated synthetic database environment was available in this turn. Production and staging were not contacted. The next release gate must run clean-profile Playwright tests for A/B switching, invalid credentials, cookie replacement/expiry, delayed hydration, role isolation, backend failure, fresh CSRF, and back navigation against a disposable environment.
 

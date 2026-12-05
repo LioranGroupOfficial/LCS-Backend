@@ -33,12 +33,13 @@ async function bootstrap() {
 
   const appUrl = config.get<string>('appUrl');
   const nodeEnv = config.get<string>('nodeEnv');
+  const isProduction = process.env.NODE_ENV === 'production' || nodeEnv === 'production';
   const allowedOrigins = [
     appUrl,
     'https://app.liorandb.com',
     'https://studio.liorandb.com',
-    ...(nodeEnv === 'development' ? ['http://localhost:3000'] : []),
-    ...(nodeEnv === 'test' ? ['http://localhost:3000', 'http://127.0.0.1:5050'] : []),
+    ...(!isProduction ? ['http://localhost:3000', 'http://127.0.0.1:3000'] : []),
+    ...(!isProduction && (process.env.NODE_ENV === 'test' || nodeEnv === 'test') ? ['http://127.0.0.1:5050'] : []),
   ].filter(Boolean);
   app.enableCors({
     credentials: true,
