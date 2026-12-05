@@ -143,16 +143,7 @@ export async function loginUser(
     };
 
     operation = 'session_creation';
-    const session = await sessionService.createFreshSession(req, res);
-    session.userId = sessionData.userId;
-    session.email = sessionData.email;
-    session.role = sessionData.role;
-    session.emailVerified = sessionData.emailVerified;
-    session.accountVerified = sessionData.accountVerified;
-    session.sessionVersion = sessionData.sessionVersion;
-
-    operation = 'session_save';
-    await session.save();
+    await sessionService.createSession(user, req, res, ip, userAgent);
 
     operation = 'audit_logging';
     await createAuditLog({
@@ -178,9 +169,7 @@ export async function loginUser(
 // ─── LOGOUT ──────────────────────────────────────────────────────────────────
 
 export async function logoutUser(req: Request, res: Response, sessionService: SessionService): Promise<void> {
-  const session = await sessionService.getSession(req, res);
-  session.destroy();
-  sessionService.clearSessionCookieVariants(res);
+  await sessionService.revokeCurrentSession(req, res, 'logout');
   res.setHeader('Cache-Control', 'no-store');
 }
 
@@ -287,14 +276,9 @@ export async function verifyEmailOTP(
   // Remove verification record
   await EmailVerification.deleteOne({ userId });
 
-  // Refresh session
-  if (req && res && sessionService) {
-    const session = await sessionService.getSession(req, res);
-    if (session.userId === userId) {
-      session.emailVerified = true;
-      await session.save();
-    }
-  }
+  // The access token contains only a short-lived authorization snapshot. The
+  // next guarded request re-reads verification state from the authoritative DB.
+  if (req && res && sessionService) await sessionService.updateCurrentAccess(req, res);
 
   await createAuditLog({
     actorId: userId,

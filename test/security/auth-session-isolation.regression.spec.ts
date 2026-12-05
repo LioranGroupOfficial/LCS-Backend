@@ -1,21 +1,12 @@
 import { SessionService } from '../../src/modules/auth/session.service';
 import { pageResult, parsePageParams } from '../../src/common/http/pagination';
 
-jest.mock('iron-session', () => ({ getIronSession: jest.fn() }));
-
 describe('authentication isolation regression contracts', () => {
-  it('starts account switching from an empty session payload', async () => {
-    const destroy = jest.fn();
-    const fakeSession = { userId: 'account-a', role: 'customer', destroy };
-    const getIronSession = jest.requireMock('iron-session').getIronSession as jest.Mock;
-    getIronSession.mockResolvedValueOnce(fakeSession);
-    process.env.AUTH_SECRET = 'test-secret-test-secret-test-secret-test-secret';
-
+  it('clears both new host-only cookies and the legacy cookie during account switching', () => {
     const response = { clearCookie: jest.fn() } as any;
-    await new SessionService().createFreshSession({ headers: {} } as any, response);
-
-    expect(destroy).toHaveBeenCalledTimes(1);
-    expect(response.clearCookie).toHaveBeenCalledWith('liorandb_session', { path: '/' });
+    new SessionService().clearSessionCookieVariants(response);
+    expect(response.clearCookie).toHaveBeenCalledWith('liorandb_access', { path: '/' });
+    expect(response.clearCookie).toHaveBeenCalledWith('liorandb_refresh', { path: '/api/auth' });
     expect(response.clearCookie).toHaveBeenCalledWith('liorandb_session', { domain: '.liorandb.com', path: '/api' });
   });
 

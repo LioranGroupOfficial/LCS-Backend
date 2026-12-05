@@ -37,7 +37,7 @@ describe('production hardening regressions', () => {
     service.onModuleDestroy();
   });
 
-  it('fails closed when production SSR cannot receive the API session cookie', () => {
+  it('allows production host-only API cookies without requiring a shared domain', () => {
     expect(() => validateEnvironment({
       NODE_ENV: 'production',
       AUTH_SECRET: 'a'.repeat(32),
@@ -51,6 +51,6 @@ describe('production hardening regressions', () => {
       SMTP_HOST: 'smtp.example.invalid',
       SMTP_USER: 'user',
       SMTP_PASS: 'pass',
-    })).toThrow('SESSION_COOKIE_DOMAIN=.liorandb.com is required in production');
+    })).not.toThrow();
   });
 });

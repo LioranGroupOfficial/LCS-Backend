@@ -26,8 +26,13 @@ export class AuthController {
   @Get('me')
   async me(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     this.noStore(res);
-    const session = await this.sessions.getCurrentUser(req, res);
     const csrfToken = this.prepareCsrf(req, res);
+    let session;
+    try { session = await this.sessions.getCurrentUser(req, res); }
+    catch (error) {
+      if (error instanceof Error && 'code' in error && (error as { code?: string }).code === 'ACCESS_TOKEN_EXPIRED') return { authenticated: false, csrfToken, code: 'ACCESS_TOKEN_EXPIRED' };
+      throw error;
+    }
     if (!session?.userId) return { authenticated: false, csrfToken };
 
     await connectToDatabase();
@@ -57,13 +62,10 @@ export class AuthController {
     if (!parsed.success) return this.withStatus(res, 400, { error: 'Validation failed', fieldErrors: getZodFieldErrors(parsed.error) });
     const userAgent = req.get('user-agent') || undefined;
     const { userId } = await this.auth.signup(parsed.data.email, parsed.data.password, this.ip(req), userAgent);
-    const session = await this.sessions.createFreshSession(req, res);
-    session.userId = userId;
-    session.email = parsed.data.email;
-    session.role = 'customer';
-    session.emailVerified = false;
-    await session.save();
-    return { success: true, userId };
+    const user = await User.findById(userId).select('_id email role emailVerified isActive accountVerification accountRegistrationPaid sessionVersion').lean();
+    if (!user) return this.withStatus(res, 500, { error: 'Account creation did not complete.', code: 'ACCOUNT_CREATION_FAILED' });
+    const session = await this.sessions.createSession(user, req, res, this.ip(req), userAgent);
+    return { success: true, user: { userId: session.userId, email: session.email, role: session.role, emailVerified: session.emailVerified, accountVerified: session.accountVerified === true } };
   }
 
   @Post('login')
@@ -91,6 +93,13 @@ export class AuthController {
     this.noStore(res);
     await this.auth.logout(req, res);
     return { success: true };
+  }
+
+  @Post('refresh')
+  async refresh(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    this.prepareCsrf(req, res);
+    const session = await this.sessions.refresh(req, res);
+    return { success: true, user: { userId: session.userId, email: session.email, role: session.role, emailVerified: session.emailVerified, accountVerified: session.accountVerified === true } };
   }
 
   @Post('verify-email')

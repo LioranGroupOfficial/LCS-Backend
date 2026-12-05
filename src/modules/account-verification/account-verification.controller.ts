@@ -66,11 +66,7 @@ export class AccountVerificationController {
     const settled = await this.settlement.settle({ orderId, paymentId, userId: sessionUser.userId, signature });
     if (!settled.settled) return this.response(res, 400, { error: 'Payment could not be settled.' });
     try {
-      const session = await this.sessions.getSession(req, res);
-      if (session.userId === sessionUser.userId) {
-        session.accountVerified = true;
-        await session.save();
-      }
+      await this.sessions.updateCurrentAccess(req, res);
     } catch { /* database state remains authoritative */ }
     if (!settled.alreadySettled) {
       await createAuditLog({ userId: sessionUser.userId, actorId: sessionUser.userId, actorRole: sessionUser.role, action: 'ACCOUNT_VERIFICATION_PAYMENT_SUCCEEDED', entityType: 'Payment', entityId: orderId, metadata: { orderId, paymentId, amountPaise: 3000, currency: 'INR' }, ip: this.ip(req), userAgent: req.get('user-agent') || undefined });
@@ -96,11 +92,7 @@ export class AccountVerificationController {
           const settled = await this.settlement.settle({ orderId: pending.razorpayOrderId!, paymentId: successful.id, userId: sessionUser.userId });
           if (!settled.settled) return { verified: false, status: 'UNPAID', message: 'Payment could not be reconciled.' };
           try {
-            const session = await this.sessions.getSession(req, res);
-            if (session.userId === sessionUser.userId) {
-              session.accountVerified = true;
-              await session.save();
-            }
+            await this.sessions.updateCurrentAccess(req, res);
           } catch { /* database state remains authoritative */ }
           await createNotification({ userId: sessionUser.userId, type: 'PAYMENT_RECEIVED', title: 'Account Activated', body: 'Your account verification payment was reconciled. You have full access to LCS.', link: '/dashboard' });
           return { verified: true, status: 'VERIFIED', message: 'Payment found and verified! Your account is now active.' };

@@ -74,7 +74,7 @@ export class CustomerAccountController {
     await EmailVerification.deleteMany({ userId });
     await PasswordReset.deleteMany({ userId });
     await User.findByIdAndDelete(userId);
-    await this.sessions.clear(req, res);
+    await this.sessions.revokeCurrentSession(req, res, 'account_deleted');
     return { success: true, message: 'Account and associated data have been permanently removed from the database.' };
   }
 

@@ -16,7 +16,11 @@ Required production configuration includes the existing database/driver URI, `AU
 ## Runtime responsibilities
 
 - `/health/live` is process liveness; `/health/ready` checks backend dependencies without exposing infrastructure details.
-- `liorandb_session` remains the compatible encrypted session cookie. Cookie domain, Secure and SameSite settings must match the real ingress topology.
+- Nest owns `liorandb_access` and `liorandb_refresh`: the access cookie is a
+  signed JWT and the refresh cookie is an opaque token whose hash is persisted
+  in `auth_sessions`. Both are host-only on `api.liorandb.com`; the frontend
+  never reads them. `POST /api/auth/refresh` rotates refresh tokens with a
+  filter-guarded atomic update.
 - Nest is the only service allowed to hold database, SMTP, Razorpay secret, encryption and Rust control-plane credentials.
 - Provisioning and destructive control-plane actions must remain server-authorized, audited, bounded by timeouts and protected by idempotency/reconciliation controls.
 - Renewal processing must have one effective distributed lease holder and must not run concurrently with the legacy Next cron consumer.

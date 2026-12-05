@@ -126,3 +126,11 @@ Do not deploy with production credentials in local test files, run seed scripts,
 - A copied stateless iron-session cookie cannot be individually revoked without a server-side session registry/version check.
 - Existing Next API routes still contain business/data operations; their authentication boundary now derives identity from Nest, but full business-route migration to Nest remains outside this incident scope.
 - The required clean-profile/browser matrix remains to be executed in an isolated environment; no result is claimed for those live scenarios.
+## Token-session cutover
+
+The production dashboard incident was caused by Next.js Server Components
+calling the Nest API without the browser's host-only API cookie. The backend
+now owns signed access and opaque refresh cookies; see the frontend
+`docs/AUTH_SESSION_RENEWAL.md` for the full architecture and deployment
+sequence. Legacy `liorandb_session` cookies are cleared and never used to
+override the new identity.

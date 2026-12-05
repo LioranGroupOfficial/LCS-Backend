@@ -11,5 +11,7 @@ export default () => ({
   port: Number(env('PORT', '5000')),
   appUrl: env('APP_URL'),
   trustProxyHops: Number(env('TRUST_PROXY_HOPS', '1')),
+  authAccessTokenTtlSeconds: Number(env('AUTH_ACCESS_TOKEN_TTL_SECONDS', '86400')),
+  authRefreshTokenTtlSeconds: Number(env('AUTH_REFRESH_TOKEN_TTL_SECONDS', '604800')),
 });
 

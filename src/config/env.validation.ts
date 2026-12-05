@@ -46,10 +46,13 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     for (const key of REQUIRED_IN_PRODUCTION) if (!present(config[key])) failures.push(`${key} is required in production`);
     if (!DATABASE_KEYS.some((key) => present(config[key]))) failures.push('MONGODB_URI or LIORANDB_URI is required in production');
     if (String(config.LIORANDB_MOCK_DRIVER).toLowerCase() === 'true') failures.push('LIORANDB_MOCK_DRIVER must not be enabled in production');
-    if (!present(config.SESSION_COOKIE_DOMAIN)) failures.push('SESSION_COOKIE_DOMAIN=.liorandb.com is required in production while Next.js server-rendered authenticated routes are enabled');
   }
   if (environment !== 'test' && present(config.AUTH_SECRET) && config.AUTH_SECRET.trim().length < 32) failures.push('AUTH_SECRET must contain at least 32 characters');
-  if (present(config.SESSION_COOKIE_DOMAIN) && config.SESSION_COOKIE_DOMAIN.trim() !== '.liorandb.com') failures.push('SESSION_COOKIE_DOMAIN may only be .liorandb.com when configured');
+  for (const key of ['AUTH_ACCESS_TOKEN_TTL_SECONDS', 'AUTH_REFRESH_TOKEN_TTL_SECONDS']) {
+    if (present(config[key]) && (!/^\d+$/.test(String(config[key]).trim()) || Number(config[key]) <= 0)) failures.push(`${key} must be a positive integer when configured`);
+  }
+  if (present(config.AUTH_ACCESS_TOKEN_TTL_SECONDS) && Number(config.AUTH_ACCESS_TOKEN_TTL_SECONDS) > 86400 * 7) failures.push('AUTH_ACCESS_TOKEN_TTL_SECONDS must not exceed 7 days');
+  if (present(config.AUTH_REFRESH_TOKEN_TTL_SECONDS) && Number(config.AUTH_REFRESH_TOKEN_TTL_SECONDS) > 86400 * 30) failures.push('AUTH_REFRESH_TOKEN_TTL_SECONDS must not exceed 30 days');
   if (present(config.CREDENTIAL_ENCRYPTION_KEY) && !isCredentialEncryptionKey(config.CREDENTIAL_ENCRYPTION_KEY)) failures.push('CREDENTIAL_ENCRYPTION_KEY must encode 32-64 random bytes as base64url or be a 64-character hexadecimal key when configured');
   if (present(config.LIORANDB_STUDIO_HANDOFF_SECRET) && !isStudioHandoffSecret(config.LIORANDB_STUDIO_HANDOFF_SECRET)) failures.push('LIORANDB_STUDIO_HANDOFF_SECRET must encode 32-64 random bytes as base64url or be a 64-character hexadecimal key when configured');
   const razorpayConfigured = present(config.RAZORPAY_KEY_ID) || present(config.RAZORPAY_KEY_SECRET) || present(config.RAZORPAY_WEBHOOK_SECRET);

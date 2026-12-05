@@ -32,6 +32,7 @@ import Wallet from './models/Wallet';
 import WalletTransaction from './models/WalletTransaction';
 import HostingNode from './models/HostingNode';
 import FreeInstanceNameReservation from './models/FreeInstanceNameReservation';
+import AuthSession from './models/AuthSession';
 
 export {
   connectToDatabase,
@@ -65,6 +66,7 @@ export {
   WalletTransaction,
   HostingNode,
   FreeInstanceNameReservation,
+  AuthSession,
 };
 
 /**
@@ -94,6 +96,7 @@ export async function initConnexusCollectionsAndIndexes(targetDb?: Db): Promise<
     PolicyAcceptance,
     Coupon,
     FreeInstanceNameReservation,
+    AuthSession,
   ];
 
   for (const m of connexusModels) {
@@ -148,4 +151,5 @@ export type {
 } from './models/WalletTransaction';
 export type { IHostingNode, HostingNodeStatus, HostingProtocol } from './models/HostingNode';
 export type { IFreeInstanceNameReservation } from './models/FreeInstanceNameReservation';
+export type { IAuthSession } from './models/AuthSession';
 

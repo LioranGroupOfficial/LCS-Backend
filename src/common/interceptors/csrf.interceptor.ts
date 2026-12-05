@@ -50,7 +50,7 @@ export class CsrfInterceptor implements NestInterceptor {
   }
 
   private hasSessionCookie(req: Request): boolean {
-    return /(?:^|;\s*)liorandb_session=/.test(req.headers.cookie || '');
+    return /(?:^|;\s*)liorandb_(?:access|refresh|session)=/.test(req.headers.cookie || '');
   }
 
   private isValidRequest(req: Request): boolean {
