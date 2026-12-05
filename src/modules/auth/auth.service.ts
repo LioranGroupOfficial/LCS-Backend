@@ -138,6 +138,7 @@ export async function loginUser(
       email: user.email,
       role: user.role,
       emailVerified: user.emailVerified,
+      accountVerified: user.role === 'admin' || user.role === 'support' || user.accountVerification?.feePaid === true || user.accountRegistrationPaid === true,
       sessionVersion: user.sessionVersion ?? 0,
     };
 
@@ -147,6 +148,7 @@ export async function loginUser(
     session.email = sessionData.email;
     session.role = sessionData.role;
     session.emailVerified = sessionData.emailVerified;
+    session.accountVerified = sessionData.accountVerified;
     session.sessionVersion = sessionData.sessionVersion;
 
     operation = 'session_save';

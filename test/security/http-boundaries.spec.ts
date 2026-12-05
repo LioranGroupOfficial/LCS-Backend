@@ -37,9 +37,12 @@ describe('HTTP security boundaries', () => {
   });
 
   it('accepts a trusted local origin for a validation-only signup request', async () => {
-    const response = await request(app.getHttpServer())
+    const agent = request.agent(app.getHttpServer());
+    const bootstrap = await agent.get('/api/auth/me').set('Origin', 'http://127.0.0.1:5050');
+    const response = await agent
       .post('/api/auth/signup')
       .set('Origin', 'http://127.0.0.1:5050')
+      .set('X-CSRF-Token', bootstrap.body.csrfToken)
       .send({ email: 'not-an-email', password: 'weak', confirmPassword: 'weak' });
     expect(response.status).toBe(400);
     expect(response.body).toHaveProperty('error', 'Validation failed');
@@ -81,9 +84,12 @@ describe('HTTP security boundaries', () => {
   });
 
   it('handles a bounded oversized synthetic JSON fixture without a 5xx', async () => {
-    const response = await request(app.getHttpServer())
+    const agent = request.agent(app.getHttpServer());
+    const bootstrap = await agent.get('/api/auth/me').set('Origin', 'http://127.0.0.1:5050');
+    const response = await agent
       .post('/api/auth/signup')
       .set('Origin', 'http://127.0.0.1:5050')
+      .set('X-CSRF-Token', bootstrap.body.csrfToken)
       .send({ padding: 'x'.repeat(64 * 1024) });
     expect(response.status).toBe(400);
   });

@@ -38,6 +38,7 @@ async function bootstrap() {
     'https://app.liorandb.com',
     'https://studio.liorandb.com',
     ...(nodeEnv === 'development' ? ['http://localhost:3000'] : []),
+    ...(nodeEnv === 'test' ? ['http://localhost:3000', 'http://127.0.0.1:5050'] : []),
   ].filter(Boolean);
   app.enableCors({
     credentials: true,

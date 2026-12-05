@@ -13,6 +13,7 @@ function allowedOrigins(): Set<string> {
     'https://app.liorandb.com',
     'https://studio.liorandb.com',
     ...(process.env.NODE_ENV === 'development' ? ['http://localhost:3000'] : []),
+    ...(process.env.NODE_ENV === 'test' ? ['http://localhost:3000', 'http://127.0.0.1:5050'] : []),
   ].filter((origin): origin is string => Boolean(origin)));
 }
 

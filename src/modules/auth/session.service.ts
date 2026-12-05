@@ -27,10 +27,14 @@ const CSRF_TOKEN_PATTERN = /^[A-Fa-f0-9]{64}$/;
 const SESSION_COOKIE_NAME = 'liorandb_session';
 const SESSION_COOKIE_PATHS = ['/', '/api'];
 
-function getSessionOptions() {
-  const domain = process.env.NODE_ENV === 'production' && process.env.SESSION_COOKIE_DOMAIN === '.liorandb.com'
+function configuredCookieDomain(): string | undefined {
+  return process.env.NODE_ENV === 'production' && process.env.SESSION_COOKIE_DOMAIN === '.liorandb.com'
     ? '.liorandb.com'
     : undefined;
+}
+
+function getSessionOptions() {
+  const domain = configuredCookieDomain();
   return {
     ...SESSION_OPTIONS,
     password: process.env.AUTH_SECRET || '',
@@ -59,9 +63,16 @@ export class SessionService {
   }
 
   clearSessionCookieVariants(res: Response): void {
+    const configuredDomain = configuredCookieDomain();
     for (const path of SESSION_COOKIE_PATHS) {
       res.clearCookie(SESSION_COOKIE_NAME, { path });
-      res.clearCookie(SESSION_COOKIE_NAME, { domain: '.liorandb.com', path });
+      if (configuredDomain) res.clearCookie(SESSION_COOKIE_NAME, { domain: configuredDomain, path });
+      // Remove the known legacy domain cookie during the migration window.
+      // This is intentionally limited to the authentication cookie and its
+      // historical paths; unrelated browser state is never touched.
+      if (configuredDomain !== '.liorandb.com') {
+        res.clearCookie(SESSION_COOKIE_NAME, { domain: '.liorandb.com', path });
+      }
     }
   }
 
@@ -91,9 +102,7 @@ export class SessionService {
   ensureCsrfToken(req: Request, res: Response): string {
     const existing = this.readCsrfCookie(req.headers.cookie || '');
     const token = existing && CSRF_TOKEN_PATTERN.test(existing) ? existing : randomBytes(32).toString('hex');
-    const domain = process.env.NODE_ENV === 'production' && process.env.SESSION_COOKIE_DOMAIN === '.liorandb.com'
-      ? '.liorandb.com'
-      : undefined;
+    const domain = configuredCookieDomain();
     res.cookie('liorandb_csrf', token, {
       httpOnly: false,
       secure: process.env.NODE_ENV === 'production',

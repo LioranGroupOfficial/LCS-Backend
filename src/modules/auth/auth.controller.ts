@@ -74,7 +74,16 @@ export class AuthController {
     const parsed = LoginSchema.safeParse(body);
     if (!parsed.success) return this.withStatus(res, 400, { error: getZodErrorMessage(parsed.error) });
     const session = await this.auth.login(parsed.data.email, parsed.data.password, this.ip(req), req.get('user-agent') || undefined, req, res);
-    return { success: true, user: { email: session.email, role: session.role, emailVerified: session.emailVerified } };
+    return {
+      success: true,
+      user: {
+        userId: session.userId,
+        email: session.email,
+        role: session.role,
+        emailVerified: session.emailVerified,
+        accountVerified: session.accountVerified === true,
+      },
+    };
   }
 
   @Post('logout')
