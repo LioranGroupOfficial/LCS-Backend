@@ -110,7 +110,7 @@ export async function loginUser(
     operation = 'user_lookup';
     const normalizedEmail = email.toLowerCase().trim();
     const user = await User.findOne({ email: normalizedEmail })
-      .select('_id email passwordHash role emailVerified isActive sessionVersion')
+      .select('_id email passwordHash role emailVerified isActive accountVerification accountRegistrationPaid sessionVersion')
       .lean();
 
     // Constant-time response for non-existent users
