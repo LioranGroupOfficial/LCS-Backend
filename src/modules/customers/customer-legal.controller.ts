@@ -1,4 +1,4 @@
-import { Body, Controller, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { connectToDatabase, PolicyAcceptance, PolicyDocument, User } from '../../database';
 import { createAuditLog } from '../../common/audit';
@@ -9,6 +9,15 @@ import { VerifiedEmailGuard } from '../../common/guards/auth.guards';
 @Controller('api/customer/legal')
 @UseGuards(VerifiedEmailGuard)
 export class CustomerLegalController {
+  @Get()
+  async list(@Req() req: Request) {
+    await connectToDatabase();
+    const policies = await PolicyDocument.find({ active: true }).sort({ slug: 1 }).lean<any[]>();
+    const accepted = await PolicyAcceptance.find({ userId: req.authUser!.userId }).select('policySlug policyVersion acceptedAt').lean<any[]>();
+    const acceptedKeys = new Set(accepted.map((item) => `${item.policySlug}:${item.policyVersion}`));
+    return { policies: policies.map((policy) => ({ id: String(policy._id), slug: policy.slug, title: policy.title, version: policy.version, content: policy.content, accepted: acceptedKeys.has(`${policy.slug}:${policy.version}`) })) };
+  }
+
   @Post()
   async accept(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: unknown) {
     const userId = req.authUser!.userId;

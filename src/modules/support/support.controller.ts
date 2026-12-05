@@ -20,6 +20,7 @@ const StatusSchema = z.object({ status: z.enum(['OPEN', 'IN_PROGRESS', 'WAITING_
 export class CustomerSupportController {
   constructor(private readonly rateLimit: RateLimitService) {}
   @Get() async list(@Req() req: Request, @Query() query: Record<string, unknown>) { await connectToDatabase(); const page = parsePageParams(query, 100); const tickets = await SupportTicket.find({ userId: req.authUser!.userId }).select('_id ticketNumber category subject description priority status createdAt updatedAt closedAt').sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit + 1).lean(); const result = pageResult(tickets, page); return { tickets: result.items, pagination: result.pagination }; }
+  @Get(':id') async get(@Req() req: Request, @Param('id') id: string, @Res({ passthrough: true }) res: Response) { await connectToDatabase(); const ticket = await SupportTicket.findOne({ _id: id, userId: req.authUser!.userId }).lean<any>(); if (!ticket) return this.fail(res, 404, { error: 'Ticket not found.' }); const messages = await TicketMessage.find({ ticketId: id, isInternal: false }).sort({ createdAt: 1 }).lean<any[]>(); return { ticket, messages }; }
   @Post() async create(@Req() req: Request, @Body() body: any, @Res({ passthrough: true }) res: Response) {
     const limited = this.rateLimit.check('ticket_create', req.authUser!.userId); if (!limited.allowed) return this.fail(res, 429, { error: 'Too many tickets submitted. Please wait before creating another.' });
     const parsed = SupportTicketSchema.safeParse(body); if (!parsed.success) return this.fail(res, 400, { error: getZodErrorMessage(parsed.error) });
@@ -39,6 +40,24 @@ export class CustomerSupportController {
 @UseGuards(SessionAuthGuard, RolesGuard)
 @Roles('admin', 'support')
 export class StaffSupportController {
+  @Get()
+  async list(@Query() query: Record<string, unknown>) {
+    await connectToDatabase();
+    const page = parsePageParams(query, 100);
+    const tickets = await SupportTicket.find().populate('userId', 'email profile').sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit + 1).lean<any[]>();
+    const result = pageResult(tickets, page);
+    return { tickets: result.items, pagination: result.pagination };
+  }
+
+  @Get(':id')
+  async get(@Param('id') id: string, @Res({ passthrough: true }) res: Response) {
+    await connectToDatabase();
+    const ticket = await SupportTicket.findById(id).populate('userId', 'email profile').lean<any>();
+    if (!ticket) return this.fail(res, 404, { error: 'Ticket not found.' });
+    const messages = await TicketMessage.find({ ticketId: id }).sort({ createdAt: 1 }).lean<any[]>();
+    return { ticket, messages };
+  }
+
   @Post(':id/messages')
   async message(@Req() req: Request, @Param('id') id: string, @Body() body: any, @Res({ passthrough: true }) res: Response) {
     const parsed = StaffMessageSchema.safeParse(body); if (!parsed.success) return this.fail(res, 400, { error: getZodErrorMessage(parsed.error) }); await connectToDatabase(); const ticket: any = await SupportTicket.findById(id).populate('userId'); if (!ticket) return this.fail(res, 404, { error: 'Ticket not found.' }); const customer = ticket.userId as any;
