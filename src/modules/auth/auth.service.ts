@@ -133,17 +133,8 @@ export async function loginUser(
     operation = 'last_login_update';
     await User.findByIdAndUpdate(user._id, { lastLoginAt: new Date() });
 
-    const sessionData: SessionData = {
-      userId: user._id.toString(),
-      email: user.email,
-      role: user.role,
-      emailVerified: user.emailVerified,
-      accountVerified: user.role === 'admin' || user.role === 'support' || user.accountVerification?.feePaid === true || user.accountRegistrationPaid === true,
-      sessionVersion: user.sessionVersion ?? 0,
-    };
-
     operation = 'session_creation';
-    await sessionService.createSession(user, req, res, ip, userAgent);
+    const createdSession = await sessionService.createSession(user, req, res, ip, userAgent);
 
     operation = 'audit_logging';
     await createAuditLog({
@@ -156,7 +147,9 @@ export async function loginUser(
       userAgent,
     });
 
-    return sessionData;
+    // Return the same projection that was used to create the session. This
+    // keeps login response flags aligned with /auth/me and refresh.
+    return createdSession;
   } catch (error) {
     if (error instanceof AppError) throw error;
     const wrapped = new Error('Authentication login operation failed.', { cause: error });

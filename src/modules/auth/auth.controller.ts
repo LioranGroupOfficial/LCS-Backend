@@ -11,7 +11,7 @@ import {
 } from '../../common/validation/schemas';
 import { connectToDatabase, User } from '../../database';
 import { AuthService } from './auth.service';
-import { SessionService } from './session.service';
+import { SessionService, toSessionData } from './session.service';
 import { SessionAuthGuard } from '../../common/guards/auth.guards';
 import { RateLimitService } from '../../common/guards/rate-limit.service';
 
@@ -40,15 +40,16 @@ export class AuthController {
       .select('_id email role emailVerified isActive accountVerification accountRegistrationPaid')
       .lean();
     if (!user || user.isActive === false) return { authenticated: false, csrfToken };
+    const publicUser = toSessionData(user);
     return {
       authenticated: true,
       csrfToken,
       user: {
-        userId: user._id.toString(),
-        email: user.email,
-        role: user.role,
-        emailVerified: user.emailVerified,
-        accountVerified: user.role === 'admin' || user.role === 'support' || user.accountVerification?.feePaid === true || user.accountRegistrationPaid === true,
+        userId: publicUser.userId,
+        email: publicUser.email,
+        role: publicUser.role,
+        emailVerified: publicUser.emailVerified,
+        accountVerified: publicUser.accountVerified === true,
       },
     };
   }

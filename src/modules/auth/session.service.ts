@@ -10,6 +10,27 @@ export interface SessionData {
   emailVerified: boolean; accountVerified?: boolean; sessionVersion?: number; sessionId?: string;
 }
 
+/**
+ * Build the public authenticated-user projection from the same database
+ * record for login, refresh, guards, and /auth/me. Keeping this projection in
+ * one place prevents verification flags from drifting between endpoints.
+ */
+export function toSessionData(user: any, sessionId?: string): SessionData {
+  return {
+    userId: user._id.toString(),
+    email: user.email,
+    role: user.role,
+    emailVerified: user.emailVerified === true,
+    accountVerified:
+      user.role === 'admin' ||
+      user.role === 'support' ||
+      user.accountVerification?.feePaid === true ||
+      user.accountRegistrationPaid === true,
+    sessionVersion: user.sessionVersion ?? 0,
+    sessionId,
+  };
+}
+
 const ACCESS_COOKIE = 'liorandb_access';
 const REFRESH_COOKIE = 'liorandb_refresh';
 const LEGACY_COOKIE = 'liorandb_session';
@@ -35,12 +56,6 @@ function readCookie(req: Request, name: string): string | undefined {
   const match = (req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`));
   return match ? decodeURIComponent(match[1]) : undefined;
 }
-function toSessionData(user: any, sessionId?: string): SessionData {
-  return { userId: user._id.toString(), email: user.email, role: user.role, emailVerified: user.emailVerified === true,
-    accountVerified: user.role === 'admin' || user.role === 'support' || user.accountVerification?.feePaid === true || user.accountRegistrationPaid === true,
-    sessionVersion: user.sessionVersion ?? 0, sessionId };
-}
-
 @Injectable()
 export class SessionService {
   async createSession(user: any, req: Request, res: Response, ip?: string, userAgent?: string): Promise<SessionData> {
