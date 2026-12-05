@@ -46,6 +46,7 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     for (const key of REQUIRED_IN_PRODUCTION) if (!present(config[key])) failures.push(`${key} is required in production`);
     if (!DATABASE_KEYS.some((key) => present(config[key]))) failures.push('MONGODB_URI or LIORANDB_URI is required in production');
     if (String(config.LIORANDB_MOCK_DRIVER).toLowerCase() === 'true') failures.push('LIORANDB_MOCK_DRIVER must not be enabled in production');
+    if (!present(config.SESSION_COOKIE_DOMAIN)) failures.push('SESSION_COOKIE_DOMAIN=.liorandb.com is required in production while Next.js server-rendered authenticated routes are enabled');
   }
   if (environment !== 'test' && present(config.AUTH_SECRET) && config.AUTH_SECRET.trim().length < 32) failures.push('AUTH_SECRET must contain at least 32 characters');
   if (present(config.SESSION_COOKIE_DOMAIN) && config.SESSION_COOKIE_DOMAIN.trim() !== '.liorandb.com') failures.push('SESSION_COOKIE_DOMAIN may only be .liorandb.com when configured');

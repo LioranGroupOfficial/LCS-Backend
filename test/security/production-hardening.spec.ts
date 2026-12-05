@@ -3,6 +3,7 @@ import { Reflector } from '@nestjs/core';
 import { RolesGuard } from '../../src/common/guards/auth.guards';
 import { RateLimitService } from '../../src/common/guards/rate-limit.service';
 import { isCapturedPayment } from '../../src/modules/payments/payment-policy';
+import { validateEnvironment } from '../../src/config/env.validation';
 
 describe('production hardening regressions', () => {
   afterEach(() => {
@@ -34,5 +35,22 @@ describe('production hardening regressions', () => {
     (service as unknown as { cleanupExpired: () => void }).cleanupExpired();
     expect(store.has('expired')).toBe(false);
     service.onModuleDestroy();
+  });
+
+  it('fails closed when production SSR cannot receive the API session cookie', () => {
+    expect(() => validateEnvironment({
+      NODE_ENV: 'production',
+      AUTH_SECRET: 'a'.repeat(32),
+      CREDENTIAL_ENCRYPTION_KEY: '0'.repeat(64),
+      APP_URL: 'https://app.liorandb.com',
+      MONGODB_URI: 'liorandb://user:pass@example.invalid/lcs',
+      RAZORPAY_KEY_ID: 'key',
+      RAZORPAY_KEY_SECRET: 'secret',
+      RAZORPAY_WEBHOOK_SECRET: 'webhook',
+      CRON_SECRET: 'cron',
+      SMTP_HOST: 'smtp.example.invalid',
+      SMTP_USER: 'user',
+      SMTP_PASS: 'pass',
+    })).toThrow('SESSION_COOKIE_DOMAIN=.liorandb.com is required in production');
   });
 });

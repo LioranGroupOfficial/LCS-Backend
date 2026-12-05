@@ -79,7 +79,7 @@ describe('historical vulnerability regression suite', () => {
 
     it('bounds HTTP JSON and urlencoded bodies', () => {
       const source = read('src/main.ts');
-      expect(source).toContain("express.json({ limit: '64kb'");
+      expect(source).toMatch(/express\.json\(\{\s*limit:\s*'64kb'/);
       expect(source).toContain("express.urlencoded({ extended: false, limit: '16kb' }");
     });
 
