@@ -19,6 +19,7 @@ describe('database authentication availability boundaries', () => {
     global.__liorandbDb = null;
     global.__liorandbPromise = null;
     global.__liorandbInvalidationPromise = null;
+    global.__liorandbPermanentFailure = null;
     global.__liorandbInitialization = { status: 'not_started', dependencyAvailable: false };
   });
 

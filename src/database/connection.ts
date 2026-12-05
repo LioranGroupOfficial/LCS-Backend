@@ -72,6 +72,7 @@ declare global {
   var __liorandbInitialization: DatabaseInitializationSnapshot;
   var __liorandbGeneration: number;
   var __liorandbInvalidationPromise: Promise<void> | null;
+  var __liorandbPermanentFailure: unknown | null;
 }
 
 global.__liorandbClient ??= null;
@@ -79,6 +80,7 @@ global.__liorandbPromise ??= null;
 global.__liorandbDb ??= null;
 global.__liorandbGeneration ??= 0;
 global.__liorandbInvalidationPromise ??= null;
+global.__liorandbPermanentFailure ??= null;
 global.__liorandbInitialization ??= {
   status: 'not_started',
   dependencyAvailable: false,
@@ -345,6 +347,14 @@ export async function connectToDatabase(): Promise<{ client: LioranDBClient; db:
     return { client: global.__liorandbClient, db: global.__liorandbDb };
   }
 
+  // Permanent configuration, authentication, and schema failures must not
+  // trigger a new three-attempt initialization storm on every request. The
+  // explicit reconnect path clears this sentinel after an operator fixes the
+  // dependency or application configuration.
+  if (global.__liorandbPermanentFailure) {
+    throw global.__liorandbPermanentFailure;
+  }
+
   if (!global.__liorandbPromise) {
     const previousClient = global.__liorandbClient;
     const generation = global.__liorandbGeneration;
@@ -398,6 +408,9 @@ async function createDatabaseConnection(previousClient: LioranDBClient | null, g
         dependencyAvailable: failure.dependencyAvailable,
       };
       setInitializationState(retrying ? 'initializing' : 'failed', failure.dependencyAvailable, lastFailure);
+      if (!retrying && !isTransientConnectionError(rootError)) {
+        global.__liorandbPermanentFailure = rootError;
+      }
       logDatabaseInitializationFailure({
         error: rootError,
         operation: failure.operation,
@@ -477,16 +490,33 @@ async function createDatabaseConnectionAttempt(previousClient: LioranDBClient | 
 
     const db = client.db(targetDbName);
 
-    // Channel readiness is not authentication. Probe the document service
-    // explicitly so a gRPC proxy/server that drops bearer metadata cannot
-    // leave the singleton marked ready for later FindOne calls.
-    operation = 'authenticated_document_probe';
-    await db.collection('__liorandb_auth_probe__').findOne({ _id: '__liorandb_auth_probe__' });
-
     if (targetDbName === 'lcs') {
       operation = 'application_collections_and_indexes';
       const { initConnexusCollectionsAndIndexes } = await import('./index');
-      await initConnexusCollectionsAndIndexes(db);
+      const existingCollections = await db.listCollections();
+
+      // Existing production databases must be read-probed without creating
+      // health-check state. A new database has no application collection yet,
+      // so initialize the required schema first, then perform the same
+      // authenticated, non-destructive read.
+      if (existingCollections.includes('users')) {
+        operation = 'authenticated_document_probe';
+        await db.collection('users').findOne({ _id: '__liorandb_readiness_probe__' });
+        operation = 'application_collections_and_indexes';
+        await initConnexusCollectionsAndIndexes(db);
+      } else {
+        operation = 'application_collections_and_indexes';
+        await initConnexusCollectionsAndIndexes(db);
+        operation = 'authenticated_document_probe';
+        await db.collection('users').findOne({ _id: '__liorandb_readiness_probe__' });
+      }
+    } else {
+      const collections = await db.listCollections();
+      const probeCollection = collections[0];
+      if (probeCollection) {
+        operation = 'authenticated_document_probe';
+        await db.collection(probeCollection).findOne({ _id: '__liorandb_readiness_probe__' });
+      }
     }
 
     if (generation !== global.__liorandbGeneration) {
@@ -547,6 +577,7 @@ export async function invalidateDatabaseConnection(error?: unknown): Promise<voi
   global.__liorandbClient = null;
   global.__liorandbDb = null;
   global.__liorandbPromise = null;
+  global.__liorandbPermanentFailure = null;
   setInitializationState('failed', false, {
     failureStage: failureStageForError(error, 'runtime_database_operation'),
     errorType: errorType(unwrapCause(error)),
@@ -578,6 +609,7 @@ export async function disconnectFromDatabase(): Promise<void> {
   global.__liorandbClient = null;
   global.__liorandbPromise = null;
   global.__liorandbDb = null;
+  global.__liorandbPermanentFailure = null;
   setInitializationState('not_started', false);
 
   if (client) {

@@ -70,6 +70,9 @@ describe('historical vulnerability regression suite', () => {
     it('coalesces concurrent database connection attempts', () => {
       const source = read('src/database/connection.ts');
       expect(source).toContain('global.__liorandbPromise');
+      expect(source).not.toContain("collection('__liorandb_auth_probe__')");
+      expect(source).toContain("collection('users').findOne");
+      expect(source).toContain('global.__liorandbPermanentFailure');
       expect(source).toContain('requestTimeoutMS: 15000');
       expect(source).toContain('connectTimeoutMS: 10000');
     });
