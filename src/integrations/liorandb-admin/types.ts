@@ -102,6 +102,7 @@ export interface RustProvisionInstanceResponse {
   database: string;
   database_name?: string;
   user?: string;
+  user_record?: { user_id?: string; username?: string };
   user_id?: string;
   username: string;
   requested_username?: string;

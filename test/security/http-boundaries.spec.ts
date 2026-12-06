@@ -36,6 +36,15 @@ describe('HTTP security boundaries', () => {
     expect(response.body).not.toHaveProperty('stack');
   });
 
+  it('allows server-to-server Studio redemption to reach token validation without a browser Origin', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/api/studio/handoff')
+      .set('Accept', 'application/json')
+      .send({ token: 'invalid' });
+    expect(response.status).toBe(401);
+    expect(response.body).toHaveProperty('code', 'HANDOFF_INVALID');
+  });
+
   it('accepts a trusted local origin for a validation-only signup request', async () => {
     const agent = request.agent(app.getHttpServer());
     const bootstrap = await agent.get('/api/auth/me').set('Origin', 'http://127.0.0.1:5050');

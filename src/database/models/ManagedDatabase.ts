@@ -18,6 +18,7 @@ export type DatabaseStatus =
 export type DatabaseType = 'shared' | 'dedicated';
 
 export interface IDatabaseUser {
+  userId?: string;
   username: string;
   role?: string;
   status?: 'ACTIVE' | 'DISABLED';
@@ -92,6 +93,7 @@ export interface IManagedDatabase extends Document {
 
 const DatabaseUserSchema = new Schema<IDatabaseUser>(
   {
+    userId: { type: String, trim: true },
     username: { type: String, required: true, trim: true },
     role: { type: String, default: 'read_write', trim: true },
     status: { type: String, enum: ['ACTIVE', 'DISABLED'], default: 'ACTIVE' },

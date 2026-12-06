@@ -105,6 +105,8 @@ export interface DeploymentResult {
   nativeConnectionUri?: string;
   generatedPassword?: string;
   providerDatabaseId?: string;
+  providerUserId?: string;
+  providerRoles?: string[];
   effectiveUsername?: string;
   connectionHost?: string;
   connectionPort?: number;
@@ -125,6 +127,18 @@ interface ProvisioningConnectionMetadata {
   http_endpoint?: string;
   grpc_endpoint?: string;
   tls_mode?: string;
+}
+
+function parseAdvertisedEndpoint(value: string | undefined): { host: string; port: number } | undefined {
+  if (!value?.trim()) return undefined;
+  try {
+    const url = new URL(value.includes('://') ? value : `https://${value}`);
+    const port = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
+    if (!url.hostname || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+    return { host: url.hostname, port };
+  } catch {
+    return undefined;
+  }
 }
 
 export function selectProvisioningDataEndpoint(
@@ -334,9 +348,11 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
       // Rust owns the provisioning transaction. The older sequence of root
       // rotation, user creation, and driver-side database creation could leave
       // partial resources and is not the control-plane contract.
-      const activeUsername =
-        params.username || `customer_${params.customerId.slice(-8)}`;
+      // Rust protects the platform bootstrap namespace. It returns the
+      // effective tenant username when `admin` is only an alias.
+      const activeUsername = params.username || 'admin';
       const activePassword = params.password || generateDatabasePassword(24);
+      console.info('[Provisioning] customer username request', JSON.stringify({ allocationType: 'dedicated', requestedUsername: activeUsername }));
       const provisioned = await client.provisionInstance({
         instanceId: status.instanceId || node.serverIdentity || 'primary',
         database: params.databaseName || 'default',
@@ -350,6 +366,7 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         provisioned.username ||
         provisioned.connection?.username ||
         activeUsername;
+      console.info('[Provisioning] customer username resolved', JSON.stringify({ allocationType: 'dedicated', requestedUsername: activeUsername, effectiveUsername }));
       const databaseName =
         provisioned.database_name ||
         provisioned.database ||
@@ -362,18 +379,19 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         provisioned.connection,
       );
       const transport = selectedEndpoint.transport;
-      const endpoint = selectedEndpoint.endpoint;
-      const endpointUrl = new URL(
-        endpoint.includes('://') ? endpoint : `http://${endpoint}`,
-      );
+      const httpAddress = parseAdvertisedEndpoint(provisioned.connection?.http_endpoint);
+      const customerAddress = httpAddress || parseAdvertisedEndpoint(node.dbUrl) || {
+        host: node.dbUrl,
+        port: node.port || 27018,
+      };
 
       // 4. Construct canonical native LioranDB connection URI
       const isTls = selectedEndpoint.tls;
       const nativeUri = buildLioranDBConnectionUri({
         username: effectiveUsername,
         password: customerPassword,
-        host: node.dbUrl,
-        port: node.port || 27018,
+        host: customerAddress.host,
+        port: customerAddress.port,
         database: databaseName,
         scheme: isTls ? 'liorandb+https' : 'liorandb',
         tls: isTls,
@@ -383,9 +401,11 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         success: true,
         providerDeploymentId: provisioned.instance_id,
         providerDatabaseId: provisioned.database_id,
+        providerUserId: provisioned.user_id || provisioned.user_record?.user_id,
+        providerRoles: provisioned.roles,
         effectiveUsername,
-        connectionHost: node.dbUrl,
-        connectionPort: node.port || 27018,
+        connectionHost: customerAddress.host,
+        connectionPort: customerAddress.port,
         httpEndpoint: provisioned.connection?.http_endpoint,
         grpcEndpoint: provisioned.connection?.grpc_endpoint,
         transport,
@@ -1750,23 +1770,30 @@ export async function allocateAndProvisionInstance(
   }
 
   const updatedAdminPasswordEncrypted = encrypt(effectivePassword);
-  if (!instance.databaseUsers || instance.databaseUsers.length === 0) {
+  const effectiveUsername = deploymentResult.effectiveUsername || masterUsername;
+  const customerUser = (instance.databaseUsers || []).find(
+    (u) => u.username.toLowerCase() === effectiveUsername.toLowerCase(),
+  );
+  if (customerUser) {
+    customerUser.userId = deploymentResult.providerUserId;
+    customerUser.encryptedPassword = updatedAdminPasswordEncrypted;
+    customerUser.role = deploymentResult.providerRoles?.[0] || customerUser.role || 'read_write';
+    customerUser.status = 'ACTIVE';
+    customerUser.updatedAt = finalNow;
+  } else {
     instance.databaseUsers = [
+      ...(instance.databaseUsers || []).filter(
+        (u) => u.username.toLowerCase() !== masterUsername.toLowerCase(),
+      ),
       {
-        username: masterUsername,
-        role: 'admin',
+        userId: deploymentResult.providerUserId,
+        username: effectiveUsername,
+        role: deploymentResult.providerRoles?.[0] || 'read_write',
         status: 'ACTIVE',
         encryptedPassword: updatedAdminPasswordEncrypted,
         createdAt: finalNow,
       },
     ];
-  } else {
-    const adminUser = instance.databaseUsers.find(
-      (u) => u.username === masterUsername,
-    );
-    if (adminUser) {
-      adminUser.encryptedPassword = updatedAdminPasswordEncrypted;
-    }
   }
 
   await instance.save();

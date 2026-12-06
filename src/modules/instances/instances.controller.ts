@@ -134,13 +134,15 @@ export class InstancesController {
     if (req.authUser!.role !== 'admin' && inst.customerId.toString() !== req.authUser!.userId && inst.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' });
     const databaseName = inst.planId === 'free' || inst.type === 'shared' ? getSharedRecordLogicalDatabaseName(inst) : inst.databaseName;
     const node = inst.hostingNodeId ? await HostingNode.findById(inst.hostingNodeId).lean() : null;
-    const customerHost = node?.dbUrl || inst.host;
-    const customerPort = node?.port || inst.port;
+    const customerHost = inst.host || node?.dbUrl;
+    const customerPort = inst.port || node?.port;
     let uri = ''; if (inst.encryptedConnectionUri) { try { uri = decrypt(inst.encryptedConnectionUri); const parsed = parseLioranDBConnectionUri(uri); if (parsed.username && parsed.password !== undefined) uri = buildLioranDBConnectionUri({ username: parsed.username, password: parsed.password, host: customerHost || parsed.host, port: customerPort || parsed.port }); } catch { uri = ''; } }
     if (!uri) return this.status(res, 409, { error: 'The customer connection credentials are not available yet.' });
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate'); res.setHeader('Pragma', 'no-cache'); res.setHeader('Expires', '0');
     await createAuditLog({ actorId: req.authUser!.userId, actorRole: req.authUser!.role, action: 'CREDENTIALS_REVEALED', entityType: 'ManagedDatabase', entityId: id });
-    return { success: true, connectionReady: Boolean(uri) && ['ACTIVE', 'RUNNING'].includes(inst.status), connectionUri: uri, host: inst.host, port: inst.port, grpcUrl: inst.grpcUrl, grpcPort: inst.grpcPort, databaseName, username: inst.username, serverVersion: inst.serverVersion };
+    let actualUsername = inst.username;
+    try { actualUsername = parseLioranDBConnectionUri(uri).username || actualUsername; } catch { /* URI was already validated above. */ }
+    return { success: true, connectionReady: Boolean(uri) && ['ACTIVE', 'RUNNING'].includes(inst.status), connectionUri: uri, host: inst.host, port: inst.port, grpcUrl: inst.grpcUrl, grpcPort: inst.grpcPort, databaseName, username: actualUsername, serverVersion: inst.serverVersion };
   }
 
   @Get(':id/metrics')
@@ -166,15 +168,56 @@ export class InstancesController {
 
   @Get(':id/users')
   async users(@Req() req: Request, @Param('id') id: string, @Res({ passthrough: true }) res: Response) {
-    await connectToDatabase(); const instance = await ManagedDatabase.findById(id); if (!instance) return this.status(res, 404, { error: 'Instance not found' }); if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' });
-    const users = (instance.databaseUsers || []).map((u) => ({ username: u.username, role: u.role || 'readWrite', status: u.status || 'ACTIVE', createdAt: u.createdAt || instance.createdAt })); const visible = instance.planId === 'free' ? users.filter((u) => u.username.toLowerCase() === (instance.username || '').toLowerCase()).slice(0, 1) : users; return { success: true, users: visible, maxUsers: instance.planId === 'free' ? 1 : 5, currentCount: visible.length };
+    await connectToDatabase();
+    const instance = await ManagedDatabase.findById(id);
+    if (!instance) return this.status(res, 404, { error: 'Instance not found' });
+    if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' });
+
+    let users = instance.databaseUsers || [];
+    if (instance.planId !== 'free' && instance.type !== 'shared') {
+      // Rust is authoritative. Reconcile legacy dashboard records rather than
+      // fabricating users from instance metadata.
+      const authoritative = await (await import('../../integrations/liorandb-admin/client')).LioranDBAdminClient.forInstanceAsync(instance).then((client) => client.listUsers());
+      const primary = instance.username?.toLowerCase();
+      const ownedIds = new Set((instance.databaseUsers || []).map((u) => u.userId).filter((id): id is string => Boolean(id)));
+      const ownedNames = new Set((instance.databaseUsers || []).map((u) => u.username.toLowerCase()));
+      if (primary) ownedNames.add(primary);
+      // Rust returns the control-plane catalog. The allocation's durable user
+      // ids/names are the ownership boundary; `_lioran` is the only reserved
+      // platform identity and is never customer-visible.
+      const visible = authoritative.filter((u) => {
+        const name = u.username.toLowerCase();
+        return name !== '_lioran' && name !== '' && (ownedIds.has(u.userId || '') || ownedNames.has(name));
+      });
+      console.info('[Instances] customer user reconciliation', JSON.stringify({ instanceId: id, allocationType: instance.type || 'dedicated', rustUserCount: authoritative.length, customerUserCount: visible.length }));
+      const now = new Date();
+      for (const remote of visible) {
+        const existing = users.find((u) => u.username.toLowerCase() === remote.username.toLowerCase());
+        if (existing) {
+          existing.userId = remote.userId;
+          existing.role = remote.role || existing.role || 'read_write';
+          existing.status = remote.status;
+          existing.updatedAt = remote.updatedAt ? new Date(remote.updatedAt) : existing.updatedAt;
+        } else if (remote.username.toLowerCase() === primary) {
+          users.push({ userId: remote.userId, username: remote.username, role: remote.role || 'admin', status: remote.status, createdAt: remote.createdAt ? new Date(remote.createdAt) : now });
+        }
+      }
+      const liveNames = new Set(visible.map((u) => u.username.toLowerCase()));
+      users = users.filter((u) => liveNames.has(u.username.toLowerCase()));
+      instance.databaseUsers = users;
+      await instance.save();
+    }
+
+    const mapped = users.map((u) => ({ userId: u.userId, username: u.username, role: u.role || 'read_write', status: u.status || 'ACTIVE', createdAt: u.createdAt || instance.createdAt }));
+    const visible = instance.planId === 'free' ? mapped.filter((u) => u.username.toLowerCase() === (instance.username || '').toLowerCase()).slice(0, 1) : mapped;
+    return { success: true, users: visible, maxUsers: instance.planId === 'free' ? 1 : 5, currentCount: visible.length };
   }
 
   @Post(':id/users')
   async createUser(@Req() req: Request, @Param('id') id: string, @Body() body: { username?: string; role?: string }, @Res({ passthrough: true }) res: Response) {
     const username = (body?.username || '').trim(); if (!/^[a-zA-Z0-9_-]{3,32}$/.test(username)) return this.status(res, 400, { error: 'Username must be 3-32 alphanumeric characters, dashes, or underscores.' });
     await connectToDatabase(); const instance = await ManagedDatabase.findById(id); if (!instance) return this.status(res, 404, { error: 'Instance not found' }); if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' }); if (instance.status === 'TERMINATED' || instance.status === 'DELETED') return this.status(res, 400, { error: 'Cannot add users to a terminated instance.' }); if (instance.planId === 'free') return this.status(res, 400, { error: 'Free Shared databases use one database user. Change its password instead.' }); if ((instance.databaseUsers || []).length >= 5) return this.status(res, 400, { error: 'Maximum limit of 5 database users reached for this instance. Delete an existing user before creating a new one.' }); if ((instance.databaseUsers || []).some((u) => u.username.toLowerCase() === username.toLowerCase())) return this.status(res, 409, { error: `Database user "${username}" already exists.` });
-    const result = await (await import('../../integrations/liorandb-admin/client')).LioranDBAdminClient.forInstanceAsync(instance); const created = await result.createUser({ username, role: body.role || 'read_write' }); if (!instance.databaseUsers) instance.databaseUsers = []; instance.databaseUsers.push({ username, role: created.role || 'read_write', status: 'ACTIVE', encryptedPassword: created.generatedPassword ? encrypt(created.generatedPassword) : undefined, createdAt: new Date() }); await instance.save(); await createAuditLog({ userId: req.authUser!.userId, action: 'DATABASE_USER_CREATED', entityType: 'INSTANCE', entityId: id, metadata: { username } }); return { success: true, username: created.username, generatedPassword: created.generatedPassword, password: created.generatedPassword, message: 'Database user created successfully.' };
+    const result = await (await import('../../integrations/liorandb-admin/client')).LioranDBAdminClient.forInstanceAsync(instance); const created = await result.createUser({ username, role: body.role || 'read_write' }); if (!instance.databaseUsers) instance.databaseUsers = []; instance.databaseUsers.push({ userId: created.userId, username: created.username, role: created.role || 'read_write', status: 'ACTIVE', encryptedPassword: created.generatedPassword ? encrypt(created.generatedPassword) : undefined, createdAt: new Date() }); await instance.save(); await createAuditLog({ userId: req.authUser!.userId, action: 'DATABASE_USER_CREATED', entityType: 'INSTANCE', entityId: id, metadata: { username: created.username } }); return { success: true, userId: created.userId, username: created.username, role: created.role, generatedPassword: created.generatedPassword, password: created.generatedPassword, message: 'Database user created successfully.' };
   }
 
   @Delete(':id/users/:username')
@@ -182,7 +225,7 @@ export class InstancesController {
 
   @Post(':id/users/:username')
   async resetUser(@Req() req: Request, @Param('id') id: string, @Param('username') username: string, @Res({ passthrough: true }) res: Response) {
-    const decoded = decodeURIComponent(username); await connectToDatabase(); const instance = await ManagedDatabase.findById(id); if (!instance) return this.status(res, 404, { error: 'Instance not found' }); if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' }); const master = instance.username?.toLowerCase() === decoded.toLowerCase(); let password = ''; if (master && (instance.planId === 'free' || instance.type === 'shared')) { const tenantId = instance.sharedTenantId || instance.providerDeploymentId; if (!tenantId) return this.status(res, 409, { error: 'Shared tenant identity is missing; refusing to rotate server root credentials.' }); const rotated = req.authUser!.role === 'admin' ? await this.sharedHosting.adminAction(req.authUser!.userId, tenantId, 'rotate') : await this.sharedHosting.rotateCredentials(req.authUser!.userId, tenantId); const credentials = 'credentials' in rotated ? rotated.credentials : undefined; if (!credentials) return this.status(res, 502, { error: 'Shared control plane did not return tenant credentials.' }); return { success: true, username: credentials.username, generatedPassword: credentials.password, password: credentials.password, message: 'Tenant credentials rotated without changing the shared server root credentials.' }; } const client = await (await import('../../integrations/liorandb-admin/client')).LioranDBAdminClient.forInstanceAsync(instance); const result = master ? await client.rotateRootCredential() : await client.resetUserPassword(decoded); password = master ? result.newGeneratedPassword : result.newGeneratedPassword; const user = instance.databaseUsers?.find((u) => u.username.toLowerCase() === decoded.toLowerCase()); if (user) { user.encryptedPassword = encrypt(password); user.updatedAt = new Date(); } if (master) { instance.encryptedControlPlaneCredential = encrypt(password); instance.rootRotatedAt = new Date(); instance.lastCredentialRotationAt = new Date(); } await instance.save(); await createAuditLog({ userId: req.authUser!.userId, action: 'DATABASE_USER_PASSWORD_RESET', entityType: 'INSTANCE', entityId: id, metadata: { username: decoded } }); return { success: true, username: decoded, generatedPassword: password, password, message: 'Password reset successfully.' };
+    const decoded = decodeURIComponent(username); await connectToDatabase(); const instance = await ManagedDatabase.findById(id); if (!instance) return this.status(res, 404, { error: 'Instance not found' }); if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' }); const master = instance.username?.toLowerCase() === decoded.toLowerCase(); let password = ''; if (master && (instance.planId === 'free' || instance.type === 'shared')) { const tenantId = instance.sharedTenantId || instance.providerDeploymentId; if (!tenantId) return this.status(res, 409, { error: 'Shared tenant identity is missing; refusing to rotate server root credentials.' }); const rotated = req.authUser!.role === 'admin' ? await this.sharedHosting.adminAction(req.authUser!.userId, tenantId, 'rotate') : await this.sharedHosting.rotateCredentials(req.authUser!.userId, tenantId); const credentials = 'credentials' in rotated ? rotated.credentials : undefined; if (!credentials) return this.status(res, 502, { error: 'Shared control plane did not return tenant credentials.' }); return { success: true, username: credentials.username, generatedPassword: credentials.password, password: credentials.password, message: 'Tenant credentials rotated without changing the shared server root credentials.' }; } const client = await (await import('../../integrations/liorandb-admin/client')).LioranDBAdminClient.forInstanceAsync(instance); const result = master ? await client.rotateRootCredential() : await client.resetUserPassword(instance.databaseUsers?.find((u) => u.username.toLowerCase() === decoded.toLowerCase())?.userId || decoded); password = result.newGeneratedPassword; const resultUsername = 'username' in result ? result.username : result.rootUsername; const user = instance.databaseUsers?.find((u) => u.username.toLowerCase() === decoded.toLowerCase()); if (user) { user.userId = result.userId || user.userId; user.username = resultUsername || user.username; user.encryptedPassword = encrypt(password); user.updatedAt = new Date(); } if (master) { instance.encryptedControlPlaneCredential = encrypt(password); instance.rootRotatedAt = new Date(); instance.lastCredentialRotationAt = new Date(); } await instance.save(); await createAuditLog({ userId: req.authUser!.userId, action: 'DATABASE_USER_PASSWORD_RESET', entityType: 'INSTANCE', entityId: id, metadata: { username: resultUsername || decoded } }); return { success: true, userId: result.userId, username: resultUsername || decoded, generatedPassword: password, password, message: 'Password reset successfully.' };
   }
 
   @Post(':id/studio-handoff')
@@ -202,17 +245,17 @@ export class InstancesController {
     }
     if (!databaseName) return this.status(res, 409, { error: 'The database connection is not ready.' });
     const node = instance.hostingNodeId ? await HostingNode.findById(instance.hostingNodeId).lean() : null;
-    const studioUri = buildStudioConnectionUri({ allocatedUri: decrypt(instance.encryptedConnectionUri), databaseName, authenticationHost: node?.dbUrl || instance.host || '', authenticationPort: node?.port || instance.port || 0 });
+    const studioUri = buildStudioConnectionUri({ allocatedUri: decrypt(instance.encryptedConnectionUri), databaseName, authenticationHost: instance.host || node?.dbUrl || '', authenticationPort: instance.port || node?.port || 0 });
     const handoff = await encryptStudioHandoff({ customerId: req.authUser!.userId, instanceId: instance._id.toString(), databaseName, connectionUri: studioUri });
     await StudioHandoff.create({ customerId: req.authUser!.userId, instanceId: instance._id, tokenHash: sha256(handoff.payload.jti), expiresAt: handoff.expiresAt });
     const url = new URL('https://studio.liorandb.com/handoff');
-    url.hash = `handoff=${encodeURIComponent(handoff.token)}`;
+    url.hash = `token=${encodeURIComponent(handoff.token)}`;
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer');
     return { url: url.toString(), expiresAt: handoff.expiresAt.toISOString() };
   }
 
   private async userMutation(req: Request, res: Response, id: string, username: string, action: 'delete') {
-    await connectToDatabase(); const instance = await ManagedDatabase.findById(id); if (!instance) return this.status(res, 404, { error: 'Instance not found' }); if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' }); if (instance.planId === 'free' || instance.type === 'shared') return this.status(res, 400, { error: 'The user on a Free Shared database cannot be deleted.' }); if (instance.username?.toLowerCase() === username.toLowerCase()) return this.status(res, 400, { error: 'Cannot delete the master database administrator user.' }); const client = await (await import('../../integrations/liorandb-admin/client')).LioranDBAdminClient.forInstanceAsync(instance); await client.deleteUser(username); instance.databaseUsers = (instance.databaseUsers || []).filter((u) => u.username.toLowerCase() !== username.toLowerCase()); await instance.save(); await createAuditLog({ userId: req.authUser!.userId, action: 'DATABASE_USER_DELETED', entityType: 'INSTANCE', entityId: id, metadata: { username } }); return { success: true, message: `User ${username} deleted successfully` };
+    await connectToDatabase(); const instance = await ManagedDatabase.findById(id); if (!instance) return this.status(res, 404, { error: 'Instance not found' }); if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' }); if (instance.planId === 'free' || instance.type === 'shared') return this.status(res, 400, { error: 'The user on a Free Shared database cannot be deleted.' }); const target = instance.databaseUsers?.find((u) => u.username.toLowerCase() === username.toLowerCase()); if (instance.username?.toLowerCase() === username.toLowerCase()) return this.status(res, 400, { error: 'Cannot delete the default database administrator user.' }); const client = await (await import('../../integrations/liorandb-admin/client')).LioranDBAdminClient.forInstanceAsync(instance); await client.deleteUser(target?.userId || username); instance.databaseUsers = (instance.databaseUsers || []).filter((u) => u.username.toLowerCase() !== username.toLowerCase()); await instance.save(); await createAuditLog({ userId: req.authUser!.userId, action: 'DATABASE_USER_DELETED', entityType: 'INSTANCE', entityId: id, metadata: { username } }); return { success: true, message: `User ${username} deleted successfully` };
   }
 
   private status<T>(res: Response, code: number, body: T) { res.status(code); return body; }

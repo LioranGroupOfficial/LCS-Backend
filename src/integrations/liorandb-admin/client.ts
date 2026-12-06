@@ -1051,9 +1051,12 @@ export class LioranDBAdminClient {
       ? usersResponse
       : Array.isArray(usersResponse?.users)
         ? usersResponse.users
-        : [];
+        : (() => { throw new LioranDBAdminError('Control plane returned an invalid user-list response.', { code: 'INVALID_USER_LIST_RESPONSE', statusCode: 502 }); })();
 
     return rawUsers.map((u) => {
+      if (!u || typeof u.username !== 'string' || !u.username.trim()) {
+        throw new LioranDBAdminError('Control plane returned an invalid user record.', { code: 'INVALID_USER_RECORD', statusCode: 502 });
+      }
       const rawRole = u.role || (u.roles && u.roles[0]) || 'read_write';
       const rawRoles = u.roles || (u.role ? [u.role] : ['read_write']);
       return {

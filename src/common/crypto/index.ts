@@ -69,19 +69,9 @@ export function generateOTP(): string {
 }
 
 export function generateDatabasePassword(length = 24): string {
-  const charset = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  if (!Number.isInteger(length) || length < 22) {
-    throw new Error('Database passwords must be at least 22 alphanumeric characters.');
+  if (!Number.isInteger(length) || length < 24) {
+    throw new Error('Database passwords must use at least 24 random bytes.');
   }
-  const result: string[] = [];
-  const rejectionLimit = Math.floor(256 / charset.length) * charset.length;
-  while (result.length < length) {
-    for (const byte of randomBytes(length - result.length + 16)) {
-      if (byte >= rejectionLimit) continue;
-      result.push(charset[byte % charset.length]);
-      if (result.length === length) break;
-    }
-  }
-  return result.join('');
+  return randomBytes(length).toString('base64url');
 }
 

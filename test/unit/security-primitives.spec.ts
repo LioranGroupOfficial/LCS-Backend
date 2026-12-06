@@ -25,13 +25,14 @@ describe('security and integrity primitives', () => {
     expect(sha256(value)).toBe(digest);
   });
 
-  it.each([22, 24, 32])('generates database passwords of requested length %i', (length) => {
-    expect(generateDatabasePassword(length)).toHaveLength(length);
-    expect(generateDatabasePassword(length)).toMatch(/^[A-Za-z0-9]+$/);
+  it('generates URI-safe database passwords from 24 random bytes', () => {
+    const password = generateDatabasePassword();
+    expect(password).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(Buffer.from(password, 'base64url')).toHaveLength(24);
   });
 
   it('rejects database password lengths below the production entropy policy', () => {
-    expect(() => generateDatabasePassword(16)).toThrow(/at least 22/);
+    expect(() => generateDatabasePassword(16)).toThrow(/at least 24/);
   });
 
   it.each(Array.from({ length: 8 }, (_, i) => i))('generates six digit OTP %i', () => {
