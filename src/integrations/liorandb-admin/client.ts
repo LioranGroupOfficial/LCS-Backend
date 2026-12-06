@@ -23,6 +23,7 @@ import {
   ResetPasswordResult,
   RotateRootResult,
   ResetInstanceResult,
+  RustProvisionInstanceResponse,
   PurgeAndResetTenantResult,
   CleanStateResult,
   RustCleanStateResponse,
@@ -956,6 +957,39 @@ export class LioranDBAdminClient {
       newGeneratedPassword: pass,
       rotatedAt: new Date().toISOString(),
     };
+  }
+
+  /** Atomically provisions the database and customer user in Rust. */
+  public async provisionInstance(params: {
+    instanceId: string;
+    database: string;
+    username: string;
+    password: string;
+    roles?: string[];
+    mustChangePassword?: boolean;
+    idempotencyKey?: string;
+  }): Promise<RustProvisionInstanceResponse> {
+    const result = await this.dispatch<RustProvisionInstanceResponse>({
+      path: '/v1/admin/instance/provision',
+      method: 'POST',
+      body: {
+        instance_id: params.instanceId,
+        database: params.database,
+        username: params.username,
+        password: params.password,
+        roles: params.roles || ['read_write'],
+        must_change_password: params.mustChangePassword ?? false,
+      },
+      idempotencyKey: params.idempotencyKey,
+      timeoutMs: 30000,
+    });
+    if (!result?.instance_id || !result.username || !result.generated_password) {
+      throw new LioranDBAdminError('Rust control plane returned an incomplete provisioning response.', {
+        code: 'INVALID_PROVISIONING_RESPONSE',
+        statusCode: 502,
+      });
+    }
+    return result;
   }
 
   /**

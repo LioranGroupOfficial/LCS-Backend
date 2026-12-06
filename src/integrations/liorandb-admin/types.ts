@@ -94,6 +94,21 @@ export interface RustResetInstanceResponse {
   bootstrap_credential: RustGeneratedCredential;
 }
 
+export interface RustProvisionInstanceResponse {
+  instance_id: string;
+  lifecycle_state: string;
+  database: string;
+  user?: string;
+  username: string;
+  generated_password?: string;
+  roles?: string[];
+  clean_state_before_provisioning?: {
+    is_clean?: boolean;
+    engine_state?: string;
+    verification_complete?: boolean;
+  };
+}
+
 /**
  * Authoritative Rust Server Clean-State Verification Schema
  * Primary Path: GET /v1/admin/instance/clean-state

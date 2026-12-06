@@ -50,7 +50,7 @@ export class CustomerAccountController {
   async delete(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const userId = req.authUser!.userId;
     await connectToDatabase();
-    const active = await ManagedDatabase.find({ $or: [{ userId }, { customerId: userId }], status: { $nin: ['TERMINATED', 'DELETED'] } }).lean();
+    const active = await ManagedDatabase.find({ $or: [{ userId }, { customerId: userId }], status: { $nin: ['TERMINATED', 'DELETED', 'FAILED'] } }).lean();
     if (active.length) return this.status(res, 400, { error: `Account deletion blocked: You have ${active.length} active database instance(s) running (${active.map((db) => db.name).join(', ')}). You must terminate all databases before deleting your account.`, activeDatabasesCount: active.length });
     const unpaid = await Invoice.find({ customerId: userId, status: { $in: ['OPEN', 'OVERDUE'] } }).lean();
     const unpaidPaise = unpaid.reduce((sum, invoice) => sum + (invoice.totalPaise || 0), 0);

@@ -29,7 +29,7 @@ export class InstancesController {
   async list(@Req() req: Request, @Query() query: Record<string, unknown>) {
     await connectToDatabase();
     const page = parsePageParams(query, 100);
-    const instances = await ManagedDatabase.find({ $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }], status: { $ne: 'TERMINATED' } })
+    const instances = await ManagedDatabase.find({ $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }], status: { $nin: ['TERMINATED', 'DELETED', 'FAILED'] } })
       .select('_id name planId planName status hourlyRatePaise billingStartedAt billingStoppedAt backupEnabled backupMonthlyPaise backupStartedAt backupStoppedAt couponCode couponDiscountPercentage host port type databaseName createdAt')
       .sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit + 1).lean();
     const period = getCurrentMonthPeriod();
@@ -38,7 +38,7 @@ export class InstancesController {
       const plan = PLANS[inst.planId] || { name: inst.planId, hourlyRatePaise: inst.hourlyRatePaise || 100 };
       const rate = inst.hourlyRatePaise || plan.hourlyRatePaise || 100;
       const calc = calculateInstanceUsage(inst as any, period);
-      return { id: inst._id.toString(), name: inst.name, planId: inst.planId, planName: plan.name, hourlyRatePaise: rate, hourlyRateFormatted: `${formatPaiseToInr(rate)}/hr`, status: inst.status, host: inst.host, port: inst.port, databaseName: inst.planId === 'free' || inst.type === 'shared' ? getSharedRecordLogicalDatabaseName(inst) : inst.databaseName, backupEnabled: Boolean(inst.backupEnabled), billingStartedAt: inst.billingStartedAt ? new Date(inst.billingStartedAt).toISOString() : null, currentEstimatedUsagePaise: calc.totalPaise, currentEstimatedHours: calc.billableHours, createdAt: inst.createdAt ? new Date(inst.createdAt).toISOString() : new Date().toISOString() };
+      return { id: inst._id.toString(), name: inst.name, planId: inst.planId, planName: plan.name, type: inst.type || (inst.planId === 'free' ? 'shared' : 'dedicated'), hourlyRatePaise: rate, hourlyRateFormatted: `${formatPaiseToInr(rate)}/hr`, status: inst.status, host: inst.host, port: inst.port, databaseName: inst.planId === 'free' || inst.type === 'shared' ? getSharedRecordLogicalDatabaseName(inst) : inst.databaseName, backupEnabled: Boolean(inst.backupEnabled), billingStartedAt: inst.billingStartedAt ? new Date(inst.billingStartedAt).toISOString() : null, currentEstimatedUsagePaise: calc.totalPaise, currentEstimatedHours: calc.billableHours, createdAt: inst.createdAt ? new Date(inst.createdAt).toISOString() : new Date().toISOString() };
     }), pagination: result.pagination };
   }
 
@@ -86,7 +86,7 @@ export class InstancesController {
       const password = result.instance.encryptedControlPlaneCredential ? (() => { try { return decrypt(result.instance.encryptedControlPlaneCredential!); } catch { return result.masterPassword; } })() : result.masterPassword;
       await createAuditLog({ actorId: user._id.toString(), actorRole: user.role, action: 'DATABASE_PROVISIONED', entityType: 'ManagedDatabase', entityId: result.instance._id.toString(), metadata: { planId: result.instance.planId, name: result.instance.name, backupEnabled: result.instance.backupEnabled, couponCode: appliedCouponCode } });
       await createNotification({ userId: user._id.toString(), type: 'PROVISIONING_COMPLETE', title: 'Database Instance Active', body: `Your database "${result.instance.name}" is now active and running.`, link: `/database/${result.instance._id}` });
-      return { success: true, instance: { id: result.instance._id.toString(), name: result.instance.name, planId: result.instance.planId, planName: plan.name, status: result.instance.status, host: result.instance.host, port: result.instance.port, databaseName: result.instance.databaseName, username: result.instance.username || 'admin', password, hourlyRatePaise: result.instance.hourlyRatePaise, backupEnabled: result.instance.backupEnabled, billingStartedAt: result.instance.billingStartedAt } };
+      return { success: true, instance: { id: result.instance._id.toString(), name: result.instance.name, planId: result.instance.planId, planName: plan.name, type: result.instance.type || 'dedicated', status: result.instance.status, host: result.instance.host, port: result.instance.port, grpcUrl: result.instance.grpcUrl, grpcPort: result.instance.grpcPort, databaseName: result.instance.databaseName, username: result.instance.username || 'admin', password, hourlyRatePaise: result.instance.hourlyRatePaise, backupEnabled: result.instance.backupEnabled, billingStartedAt: result.instance.billingStartedAt } };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Instance provisioning encountered an infrastructure error. Please try again or contact support.';
       const code = message.includes('No dedicated database hosting servers') ? 400 : message.includes('already in progress') || message.includes('already being fulfilled') ? 409 : 500;

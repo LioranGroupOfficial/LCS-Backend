@@ -274,6 +274,7 @@ export async function getCustomerMonthEstimate(
   const instances = await ManagedDatabase.find({
     $and: [
       { $or: [{ customerId }, { userId: customerId }] },
+      { status: { $nin: ['FAILED', 'DELETED'] } },
       { billingStartedAt: { $exists: true, $ne: null, $lte: unbilledPeriod.end } },
       { $or: [{ billingStoppedAt: { $exists: false } }, { billingStoppedAt: null }, { billingStoppedAt: { $gte: unbilledPeriod.start } }] },
     ],

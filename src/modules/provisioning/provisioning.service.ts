@@ -26,6 +26,14 @@ import { reconcileHostingNodes } from '../hosting/reconciliation.service';
 import { bindHostingReservationToInstance, clearHostingNodeAssignment, finalizeHostingNodeSlot, getNodeMaxCapacity, releaseHostingNodeAssignment, releaseHostingNodeReservation, reserveHostingNodeSlot } from '../hosting/allocation.service';
 import { getManagedSharedTenantId, provisionFreeSharedTenant } from '../shared-hosting/shared-hosting.service';
 
+function provisioningLog(operationId: string, stage: string, fields: Record<string, unknown> = {}): void {
+  const safe = Object.fromEntries(Object.entries(fields).map(([key, value]) => [
+    key,
+    /password|token|secret|credential|uri/i.test(key) ? '[REDACTED]' : value,
+  ]));
+  console.info(JSON.stringify({ event: 'provisioning', operationId, stage, ...safe, timestamp: new Date().toISOString() }));
+}
+
 export interface DeploymentParams {
   customerId: string;
   customerEmail: string;
@@ -38,6 +46,7 @@ export interface DeploymentParams {
   planId: string;
   nodeId?: string;
   skipCleanVerification?: boolean;
+  idempotencyKey?: string;
 }
 
 export interface DeploymentResult {
@@ -125,46 +134,26 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         };
       }
 
-      // 2. Authoritatively rotate or reset the root database password on the Rust server
-      let rootPassword: string;
-      let rootUsername = 'admin';
-
-      if (params.password && params.password.trim()) {
-        try {
-          const resetRes = await client.resetUserPassword('admin', params.password.trim());
-          rootPassword = resetRes.newGeneratedPassword || params.password.trim();
-          rootUsername = resetRes.username || 'admin';
-        } catch {
-          const rotated = await client.rotateRootCredential();
-          rootPassword = rotated.newGeneratedPassword;
-          rootUsername = rotated.rootUsername || 'admin';
-        }
-      } else {
-        const rotated = await client.rotateRootCredential();
-        rootPassword = rotated.newGeneratedPassword;
-        rootUsername = rotated.rootUsername || 'admin';
-      }
-
-      // 3. If a distinct customer username was requested, create it on the server
-      let activeUsername = rootUsername;
-      let activePassword = rootPassword;
-
-      if (params.username && params.username !== 'admin' && params.username !== rootUsername) {
-        const userResult = await client.createUser({
-          username: params.username,
-          password: params.password,
-          role: 'read_write',
-          roles: ['read_write'],
-        });
-        activeUsername = userResult.username;
-        activePassword = userResult.generatedPassword || params.password || rootPassword;
-      }
+      // Rust owns the provisioning transaction. The older sequence of root
+      // rotation, user creation, and driver-side database creation could leave
+      // partial resources and is not the control-plane contract.
+      const activeUsername = params.username || `customer_${params.customerId.slice(-8)}`;
+      const activePassword = params.password || generateDatabasePassword(24);
+      const provisioned = await client.provisionInstance({
+        instanceId: status.instanceId || node.serverIdentity || 'primary',
+        database: params.databaseName || 'default',
+        username: activeUsername,
+        password: activePassword,
+        roles: ['read_write'],
+        idempotencyKey: params.idempotencyKey,
+      });
+      const customerPassword = provisioned.generated_password || activePassword;
 
       // 4. Construct canonical native LioranDB connection URI
       const isTls = node.protocol === 'https';
       const nativeUri = buildLioranDBConnectionUri({
         username: activeUsername,
-        password: activePassword,
+        password: customerPassword,
         host: node.dbUrl,
         port: node.port || 27018,
         database: params.databaseName || 'default',
@@ -174,37 +163,12 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         allowHttpFallback: true,
       });
 
-      // A factory-reset Rust instance has no customer database yet. Creating
-      // the URI and rotating the credential is not enough to fulfill the
-      // allocation: the requested logical database must exist before the
-      // connectivity/readiness phase can succeed. This operation is
-      // idempotent on the Rust server, so it is safe to retry on transient
-      // gateway or transport failures.
-      const { LioranDBClient } = await import('@liorandb/driver');
-      const databaseClient = await LioranDBClient.connect(nativeUri, {
-        // CX01 currently exposes reliable HTTPS data operations while its
-        // advertised gRPC listener is unavailable. Use HTTP for the
-        // provisioning mutation; the returned URI keeps auto fallback for
-        // customer clients.
-        transport: 'http',
-        allowHttpFallback: false,
-        timeoutMS: 15000,
-        connectTimeoutMS: 10000,
-        requestTimeoutMS: 15000,
-        maxRetries: 2,
-      });
-      try {
-        await databaseClient.createDatabase(params.databaseName || 'default');
-      } finally {
-        await databaseClient.close().catch(() => {});
-      }
-
       return {
         success: true,
-        providerDeploymentId: status.instanceId || `node-${node._id.toString().slice(-6)}`,
+        providerDeploymentId: provisioned.instance_id,
         serverVersion: status.version,
         nativeConnectionUri: nativeUri,
-        generatedPassword: activePassword,
+        generatedPassword: customerPassword,
       };
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : 'Unknown provisioning error';
@@ -831,6 +795,9 @@ export async function allocateAndProvisionInstance(
 ): Promise<AllocateAndProvisionResult> {
   await connectToDatabase();
 
+  const operationId = `prov_${Date.now()}_${generateSecureToken(6)}`;
+  provisioningLog(operationId, 'REQUESTED', { instanceId: params.name, customerId: String(params.customerId), planId: params.planId });
+
   const now = new Date();
 
   const plan = getPlan(params.planId);
@@ -876,6 +843,7 @@ export async function allocateAndProvisionInstance(
   }
 
   const allocationToken = reservation.reservation.token;
+  provisioningLog(operationId, 'RESERVED', { nodeId: reservedNode._id.toString(), nodeName: reservedNode.name });
 
   // A reused reservation belongs to another request already provisioning this
   // logical database. Never create a second ManagedDatabase against it.
@@ -1105,7 +1073,6 @@ export async function allocateAndProvisionInstance(
   } catch (resetErr: unknown) {
     const resetMsg = resetErr instanceof Error ? resetErr.message : String(resetErr);
     const conciseQuarantineMsg = `${reservedNode.name} unavailable: reset required.`;
-
     await releaseHostingNodeReservation(reservedNode._id.toString(), allocationToken);
     await HostingNode.findOneAndUpdate(
       { _id: reservedNode._id },
@@ -1133,6 +1100,7 @@ export async function allocateAndProvisionInstance(
 
   instance.provisioningStage = 'MUTATING_RUST';
   await instance.save();
+  provisioningLog(operationId, 'MUTATING_RUST', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString() });
 
   // Step 5: Execute Rust Control Plane Mutations
   let deploymentResult: DeploymentResult;
@@ -1149,6 +1117,7 @@ export async function allocateAndProvisionInstance(
       planId: plan.id,
       nodeId: reservedNode._id.toString(),
       skipCleanVerification: true,
+      idempotencyKey: allocationRequestKey,
     });
 
     if (!deploymentResult.success || !deploymentResult.nativeConnectionUri) {
@@ -1156,9 +1125,12 @@ export async function allocateAndProvisionInstance(
     }
   } catch (mutationErr: unknown) {
     const mutMsg = mutationErr instanceof Error ? mutationErr.message : String(mutationErr);
-    console.error(`[Provisioning] Rust mutation failed on node ${reservedNode.name}: ${mutMsg}`);
+    provisioningLog(operationId, 'MUTATION_FAILED', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString(), failureReason: mutMsg });
 
     const conciseQuarantineMsg = `${reservedNode.name} unavailable: reset required.`;
+
+    const rollback = await client.purgeAndResetTenant({ instanceId: reservedNode.serverIdentity || 'primary', expectedInstanceName: reservedNode.name, nodeId: reservedNode._id.toString() }).catch((error) => ({ success: false, error: error instanceof Error ? error.message : String(error) }));
+    provisioningLog(operationId, 'ROLLBACK', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString(), rollbackResult: rollback });
 
     await releaseHostingNodeReservation(reservedNode._id.toString(), allocationToken);
     await HostingNode.findOneAndUpdate(
@@ -1179,14 +1151,17 @@ export async function allocateAndProvisionInstance(
         },
       }
     );
+    if (rollback.success) {
+      await HostingNode.findOneAndUpdate({ _id: reservedNode._id }, { $set: { status: 'AVAILABLE', healthStatus: 'HEALTHY', cleanStatus: 'CLEAN', currentAssignedCount: 0, pendingReservations: 0, capacityRemaining: getNodeMaxCapacity(reservedNode) }, $unset: { quarantineReason: 1, quarantineCode: 1, cleanupFailureReason: 1, currentAllocationId: 1, allocationExpiresAt: 1, assignedInstanceId: 1 } });
+    }
 
     instance.status = 'FAILED';
     instance.provisioningStage = 'MUTATION_FAILED';
-    instance.lastProvisioningError = conciseQuarantineMsg;
+    instance.lastProvisioningError = rollback.success ? mutMsg : conciseQuarantineMsg;
     instance.adminNotes = `Provisioning mutation failed: ${mutMsg}`;
     await instance.save();
 
-    throw new Error(conciseQuarantineMsg);
+    throw new Error(rollback.success ? 'Database provisioning failed and was safely rolled back. Please try again.' : conciseQuarantineMsg);
   }
 
   // Step 6: Verify client connectivity and logical database accessibility
@@ -1225,7 +1200,9 @@ export async function allocateAndProvisionInstance(
     } catch (readinessErr: unknown) {
       const readMsg = readinessErr instanceof Error ? readinessErr.message : String(readinessErr);
       const failReason = `${reservedNode.name} unavailable: reset required.`;
-      console.error(`[Provisioning] Readiness failure on node ${reservedNode.name}: ${readMsg}`);
+      provisioningLog(operationId, 'READINESS_FAILED', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString(), failureReason: readMsg });
+      const rollback = await client.purgeAndResetTenant({ instanceId: reservedNode.serverIdentity || 'primary', expectedInstanceName: reservedNode.name, nodeId: reservedNode._id.toString() }).catch((error) => ({ success: false, error: error instanceof Error ? error.message : String(error) }));
+      provisioningLog(operationId, 'ROLLBACK', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString(), rollbackResult: rollback });
 
       await releaseHostingNodeReservation(reservedNode._id.toString(), allocationToken);
       await HostingNode.findOneAndUpdate(
@@ -1246,14 +1223,17 @@ export async function allocateAndProvisionInstance(
           },
         }
       );
+      if (rollback.success) {
+        await HostingNode.findOneAndUpdate({ _id: reservedNode._id }, { $set: { status: 'AVAILABLE', healthStatus: 'HEALTHY', cleanStatus: 'CLEAN', currentAssignedCount: 0, pendingReservations: 0, capacityRemaining: getNodeMaxCapacity(reservedNode) }, $unset: { quarantineReason: 1, quarantineCode: 1, cleanupFailureReason: 1, currentAllocationId: 1, allocationExpiresAt: 1, assignedInstanceId: 1 } });
+      }
 
       instance.status = 'FAILED';
       instance.provisioningStage = 'READINESS_FAILED';
-      instance.lastProvisioningError = failReason;
+      instance.lastProvisioningError = rollback.success ? readMsg : failReason;
       instance.adminNotes = failReason;
       await instance.save();
 
-      throw new Error(failReason);
+      throw new Error(rollback.success ? 'Database connectivity verification failed and was safely rolled back. Please try again.' : failReason);
     }
   }
 
@@ -1302,6 +1282,7 @@ export async function allocateAndProvisionInstance(
   }
 
   await instance.save();
+  provisioningLog(operationId, 'ACTIVE', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString(), deploymentType: instance.type });
 
   await finalizeHostingNodeSlot({
     nodeId: reservedNode._id.toString(),
