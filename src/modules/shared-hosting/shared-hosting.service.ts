@@ -1130,8 +1130,8 @@ function buildSharedConnectionUri(
     port,
     database: logicalDatabaseName,
     tls: true,
-    transport: 'auto',
-    allowHttpFallback: true,
+    transport: 'grpc',
+    allowHttpFallback: false,
   });
 }
 

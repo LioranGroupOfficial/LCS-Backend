@@ -450,18 +450,17 @@ async function createDatabaseConnectionAttempt(previousClient: LioranDBClient | 
     // contradiction. Direct grpc URIs still need an explicit remote TLS choice.
     const isTls = parsed.scheme === 'grpc' && !parsed.isLoopbackHost ? true : undefined;
     const requestedTransport = (process.env.LIORANDB_TRANSPORT || 'grpc').trim().toLowerCase();
-    if (!['grpc', 'http', 'auto', 'lwp'].includes(requestedTransport)) {
-      throw new ConfigurationError('LIORANDB_TRANSPORT must be one of grpc, http, auto, or lwp.');
+    if (!['grpc', 'http'].includes(requestedTransport)) {
+      throw new ConfigurationError('LIORANDB_TRANSPORT must be grpc or http; LWP and implicit auto selection are unsupported for managed instances.');
     }
-    const transport = requestedTransport as 'grpc' | 'http' | 'auto' | 'lwp';
-    const allowHttpFallback = process.env.LIORANDB_ALLOW_HTTP_FALLBACK === 'true';
+    const transport = requestedTransport as 'grpc' | 'http';
 
     operation = 'database_connection';
     // Retain the client even if connect() fails, so its resources can close.
     client = new LioranDBClient(uri, {
       tls: isTls,
       transport,
-      allowHttpFallback,
+      allowHttpFallback: false,
       timeoutMS: 15000,
       connectTimeoutMS: 10000,
       requestTimeoutMS: 15000,

@@ -87,10 +87,19 @@ export class LioranDBResetError extends LioranDBAdminError {
 }
 
 export class LioranDBUnreachableError extends LioranDBAdminError {
-  constructor(message = 'LioranDB server is unreachable', options?: { requestId?: string; cause?: unknown }) {
-    super(message, { statusCode: 503, code: 'SERVER_UNREACHABLE', ...options });
+  constructor(message = 'LioranDB server is unreachable', options?: { requestId?: string; cause?: unknown; code?: string }) {
+    super(message, { statusCode: 503, code: options?.code || 'SERVER_UNREACHABLE', ...options });
     this.name = 'LioranDBUnreachableError';
   }
+}
+
+export function classifyNetworkError(error: unknown): 'DNS_FAILURE' | 'TLS_FAILURE' | 'CONNECTION_REFUSED' | 'PROTOCOL_ERROR' | 'NETWORK_FAILURE' {
+  const text = error instanceof Error ? `${error.name} ${error.message} ${String(error.cause || '')}`.toLowerCase() : String(error).toLowerCase();
+  if (/enotfound|eai_again|dns|name resolution|getaddrinfo/.test(text)) return 'DNS_FAILURE';
+  if (/certificate|cert_|tls|ssl|hostname mismatch|self-signed/.test(text)) return 'TLS_FAILURE';
+  if (/econnrefused|connection refused/.test(text)) return 'CONNECTION_REFUSED';
+  if (/http\/|http2|grpc|protocol|invalid.*response|parse/.test(text)) return 'PROTOCOL_ERROR';
+  return 'NETWORK_FAILURE';
 }
 
 export class LioranDBCleanStateError extends LioranDBAdminError {

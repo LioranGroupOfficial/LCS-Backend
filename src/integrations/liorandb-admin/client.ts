@@ -39,6 +39,7 @@ import {
   LioranDBConflictError,
   LioranDBResetError,
   LioranDBUnreachableError,
+  classifyNetworkError,
 } from './errors';
 import { normalizeControlPlaneUrl, resolveControlPlaneEndpoint, resolveControlPlaneToken } from './url';
 import {
@@ -469,10 +470,12 @@ export class LioranDBAdminClient {
           (err.message.includes('fetch failed') || err.message.includes('ECONNREFUSED') || err.message.includes('ENOTFOUND'))
         ) {
           const targetId = this.instanceName || this.instanceId || 'unknown';
-          console.warn(`[ControlPlane] Connection failure on ${method} ${path} [target: ${targetId}, endpoint: ${this.endpoint}]: ${err.message}`);
-          lastError = new LioranDBUnreachableError(`Cannot connect to LioranDB server at ${this.endpoint}: ${err.message}`, {
+          const networkCode = classifyNetworkError(err);
+          console.warn(`[ControlPlane] ${networkCode} on ${method} ${path} [target: ${targetId}, endpoint: ${this.endpoint}]`);
+          lastError = new LioranDBUnreachableError(`Cannot connect to LioranDB server (${networkCode}).`, {
             requestId,
             cause: err,
+            code: networkCode,
           });
         }
 

@@ -66,6 +66,12 @@ export interface DeploymentResult {
   connectionPort?: number;
   httpEndpoint?: string;
   grpcEndpoint?: string;
+  transport?: 'grpc' | 'http';
+  connectionReady?: boolean;
+  lifecycleState?: string;
+  databaseName?: string;
+  tlsMode?: string;
+  tls?: boolean;
   error?: string;
 }
 
@@ -161,7 +167,14 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
       const customerPassword = provisioned.generated_password || activePassword;
       const effectiveUsername = provisioned.username || provisioned.connection?.username || activeUsername;
       const databaseName = provisioned.database_name || provisioned.database || params.databaseName || 'default';
-      const endpoint = provisioned.connection?.grpc_endpoint || provisioned.connection?.http_endpoint || node.dbUrl;
+      // The Rust contract advertises the usable endpoints explicitly. A bare
+      // liorandb:// URI is LWP in driver v2, so the chosen transport must be
+      // carried alongside the URI and passed explicitly at every connect call.
+      const transport: 'grpc' | 'http' = provisioned.connection?.grpc_endpoint ? 'grpc' : 'http';
+      const endpoint = transport === 'grpc'
+        ? provisioned.connection?.grpc_endpoint
+        : provisioned.connection?.http_endpoint;
+      if (!endpoint) throw new Error('Provisioning response did not include a supported HTTP or gRPC endpoint.');
       const endpointUrl = new URL(endpoint.includes('://') ? endpoint : `http://${endpoint}`);
 
       // 4. Construct canonical native LioranDB connection URI
@@ -174,8 +187,6 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         database: databaseName,
         scheme: isTls ? 'liorandb+https' : 'liorandb',
         tls: isTls,
-        transport: 'auto',
-        allowHttpFallback: true,
       });
 
       return {
@@ -187,6 +198,14 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         connectionPort: endpointUrl.port ? Number(endpointUrl.port) : (node.port || 27018),
         httpEndpoint: provisioned.connection?.http_endpoint,
         grpcEndpoint: provisioned.connection?.grpc_endpoint,
+        transport,
+        connectionReady: provisioned.connection_ready,
+        lifecycleState: provisioned.lifecycle_state,
+        databaseName,
+        tlsMode: provisioned.connection?.tls_mode,
+        tls: provisioned.connection?.tls_mode
+          ? /production|secure|tls/i.test(provisioned.connection.tls_mode)
+          : node.protocol === 'https',
         serverVersion: status.version,
         nativeConnectionUri: nativeUri,
         generatedPassword: customerPassword,
@@ -219,8 +238,8 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         database: instance.databaseName || 'default',
         scheme: isTls ? 'liorandb+https' : 'liorandb',
         tls: isTls,
-        transport: 'auto',
-        allowHttpFallback: true,
+        transport: 'grpc',
+        allowHttpFallback: false,
       });
 
       instance.encryptedConnectionUri = encrypt(newUri);
@@ -307,8 +326,8 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         database: instance.databaseName || 'default',
         scheme: isTls ? 'liorandb+https' : 'liorandb',
         tls: isTls,
-        transport: 'auto',
-        allowHttpFallback: true,
+        transport: 'grpc',
+        allowHttpFallback: false,
       });
 
       instance.encryptedConnectionUri = encrypt(newUri);
@@ -1196,11 +1215,13 @@ export async function allocateAndProvisionInstance(
     try {
       const { LioranDBClient } = await import('@liorandb/driver');
       const testClient = await LioranDBClient.connect(deploymentResult.nativeConnectionUri, {
-        transport: 'auto',
-        allowHttpFallback: true,
+        transport: deploymentResult.transport || 'grpc',
+        tls: deploymentResult.tls,
+        allowHttpFallback: false,
         timeoutMS: 10000,
         connectTimeoutMS: 5000,
         requestTimeoutMS: 10000,
+        maxRetries: 2,
       });
 
       try {
@@ -1468,11 +1489,13 @@ export async function provisionInstance(
     try {
       const { LioranDBClient } = await import('@liorandb/driver');
       const testClient = await LioranDBClient.connect(deploymentResult.nativeConnectionUri, {
-        transport: 'auto',
-        allowHttpFallback: true,
+        transport: deploymentResult.transport || 'grpc',
+        tls: deploymentResult.tls,
+        allowHttpFallback: false,
         timeoutMS: 10000,
         connectTimeoutMS: 5000,
         requestTimeoutMS: 10000,
+        maxRetries: 2,
       });
 
       try {
