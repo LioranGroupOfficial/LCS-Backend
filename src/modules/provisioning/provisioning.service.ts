@@ -350,7 +350,7 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
       // partial resources and is not the control-plane contract.
       // Rust protects the platform bootstrap namespace. It returns the
       // effective tenant username when `admin` is only an alias.
-      const activeUsername = params.username || 'admin';
+      const activeUsername = 'admin';
       const activePassword = params.password || generateDatabasePassword(24);
       console.info('[Provisioning] customer username request', JSON.stringify({ allocationType: 'dedicated', requestedUsername: activeUsername }));
       const provisioned = await client.provisionInstance({
@@ -358,7 +358,7 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         database: params.databaseName || 'default',
         username: activeUsername,
         password: activePassword,
-        roles: ['read_write'],
+        roles: ['database_admin'],
         idempotencyKey: params.idempotencyKey,
       });
       const customerPassword = provisioned.generated_password || activePassword;
@@ -1239,7 +1239,7 @@ export async function allocateAndProvisionInstance(
   }
 
   // Step 2: Create ManagedDatabase record linked to this allocation
-  const masterUsername = reservedNode.defaultRootUsername || 'admin';
+  const masterUsername = 'admin';
   let masterPassword = params.initialPassword || generateDatabasePassword(24);
   const controlPlaneEndpoint = resolveControlPlaneEndpoint(reservedNode);
   const hourlyRatePaise =
@@ -1274,7 +1274,7 @@ export async function allocateAndProvisionInstance(
       databaseUsers: [
         {
           username: masterUsername,
-          role: 'admin',
+          role: 'database_admin',
           status: 'ACTIVE',
           encryptedPassword: encrypt(masterPassword),
           createdAt: now,
@@ -1777,7 +1777,7 @@ export async function allocateAndProvisionInstance(
   if (customerUser) {
     customerUser.userId = deploymentResult.providerUserId;
     customerUser.encryptedPassword = updatedAdminPasswordEncrypted;
-    customerUser.role = deploymentResult.providerRoles?.[0] || customerUser.role || 'read_write';
+    customerUser.role = deploymentResult.providerRoles?.[0] || customerUser.role || 'database_admin';
     customerUser.status = 'ACTIVE';
     customerUser.updatedAt = finalNow;
   } else {
@@ -1788,7 +1788,7 @@ export async function allocateAndProvisionInstance(
       {
         userId: deploymentResult.providerUserId,
         username: effectiveUsername,
-        role: deploymentResult.providerRoles?.[0] || 'read_write',
+        role: deploymentResult.providerRoles?.[0] || 'database_admin',
         status: 'ACTIVE',
         encryptedPassword: updatedAdminPasswordEncrypted,
         createdAt: finalNow,
@@ -1913,7 +1913,7 @@ export async function provisionInstance(
   const grpcUrl = node.grpcUrl;
   const grpcPort = node.grpcPort || 27019;
   const databaseName = instance.databaseName || 'default';
-  const username = instance.username || 'admin';
+  const username = 'admin';
 
   instance.hostingNodeId = node._id;
   instance.host = host;
@@ -2071,7 +2071,7 @@ export async function provisionInstance(
     instance.databaseUsers = [
       {
         username,
-        role: 'admin',
+        role: deploymentResult.providerRoles?.[0] || 'database_admin',
         status: 'ACTIVE',
         encryptedPassword: adminEncryptedPassword,
         createdAt: now,
@@ -2083,6 +2083,10 @@ export async function provisionInstance(
     );
     if (adminUser && adminEncryptedPassword) {
       adminUser.encryptedPassword = adminEncryptedPassword;
+      adminUser.role = deploymentResult.providerRoles?.[0] || adminUser.role || 'database_admin';
+      adminUser.userId = deploymentResult.providerUserId || adminUser.userId;
+      adminUser.status = 'ACTIVE';
+      adminUser.updatedAt = now;
     }
   }
 
