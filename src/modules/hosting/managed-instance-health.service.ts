@@ -57,11 +57,21 @@ export class ManagedInstanceHealthService {
       const checkedAt = new Date().toISOString();
       entry.failures = 0; entry.openedAt = 0; entry.lastSuccess = checkedAt;
       const state: ManagedHealthStatus = status.status === 'HEALTHY' ? 'healthy' : status.status === 'MAINTENANCE' ? 'maintenance' : 'degraded';
-      return this.save(id, entry, { instanceId: status.instanceId || id, status: state, reachable: true, checkedAt, lastSuccessfulCheckAt: checkedAt, error: null, metrics: null });
+      const result = this.save(id, entry, { instanceId: status.instanceId || id, status: state, reachable: true, checkedAt, lastSuccessfulCheckAt: checkedAt, error: null, metrics: null });
+      await HostingNode.findOneAndUpdate(
+        { _id: node._id },
+        { $set: { healthStatus: state === 'healthy' ? 'HEALTHY' : 'DEGRADED', serverIdentity: status.instanceId || node.serverIdentity, serverVersion: status.version || node.serverVersion, lastHealthCheckAt: new Date(checkedAt) } },
+      );
+      return result;
     } catch (error) {
       entry.failures += 1; entry.openedAt = entry.failures >= MANAGED_HEALTH_CONFIG.failureThreshold ? Date.now() : entry.openedAt;
       this.logger.debug(`Managed instance health probe failed: ${JSON.stringify({ instanceId: id, ...sanitizeErrorForLog(error) })}`);
-      return this.unreachable(id, entry, error instanceof LioranDBAdminError && error.statusCode === 401 ? 'INSTANCE_AUTHENTICATION_FAILED' : 'INSTANCE_UNREACHABLE');
+      const code = error instanceof LioranDBAdminError && error.statusCode === 401 ? 'INSTANCE_AUTHENTICATION_FAILED' : 'INSTANCE_UNREACHABLE';
+      await HostingNode.findOneAndUpdate(
+        { _id: node._id },
+        { $set: { healthStatus: code === 'INSTANCE_AUTHENTICATION_FAILED' ? 'AUTHENTICATION_FAILED' : 'UNREACHABLE', lastHealthCheckAt: new Date() } },
+      );
+      return this.unreachable(id, entry, code);
     }
   }
 

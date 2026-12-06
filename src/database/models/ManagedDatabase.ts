@@ -8,6 +8,8 @@ export type DatabaseStatus =
   | 'STOPPED'
   | 'SUSPENDED'
   | 'RESETTING'
+  | 'TERMINATING'
+  | 'VERIFYING'
   | 'FAILED'
   | 'DELETING'
   | 'TERMINATED'
@@ -133,6 +135,8 @@ const ManagedDatabaseSchema = new Schema<IManagedDatabase>(
         'STOPPED',
         'SUSPENDED',
         'RESETTING',
+        'TERMINATING',
+        'VERIFYING',
         'FAILED',
         'DELETING',
         'TERMINATED',

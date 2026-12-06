@@ -96,7 +96,7 @@ export async function ensureHostingNodeAllocationReservations(
 }
 
 async function rebuildHostingNodeAllocationReservations(nodeId: unknown): Promise<IHostingAllocationReservation[]> {
-  const occupiedStatuses = ['PENDING', 'PROVISIONING', 'ACTIVE', 'RUNNING', 'SUSPENDED', 'STOPPED', 'RESETTING', 'DELETING'];
+  const occupiedStatuses = ['PENDING', 'PROVISIONING', 'ACTIVE', 'RUNNING', 'SUSPENDED', 'STOPPED', 'RESETTING', 'TERMINATING', 'VERIFYING', 'DELETING'];
   const records = await ManagedDatabase.find({
     hostingNodeId: nodeId,
     status: { $in: occupiedStatuses },
@@ -161,7 +161,7 @@ export interface HostingAllocationSnapshot {
   occupiedInstanceIds: string[];
 }
 
-const OCCUPIED_DATABASE_STATUSES = ['PENDING', 'PROVISIONING', 'ACTIVE', 'RUNNING', 'SUSPENDED', 'STOPPED', 'RESETTING', 'DELETING'] as const;
+const OCCUPIED_DATABASE_STATUSES = ['PENDING', 'PROVISIONING', 'ACTIVE', 'RUNNING', 'SUSPENDED', 'STOPPED', 'RESETTING', 'TERMINATING', 'VERIFYING', 'DELETING'] as const;
 
 function reservationIsExpired(reservation: IHostingAllocationReservation, now = Date.now()): boolean {
   return reservation.state === 'PENDING' && Boolean(reservation.expiresAt) && new Date(reservation.expiresAt!).getTime() <= now;

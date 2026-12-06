@@ -11,7 +11,7 @@ describe('complete registered route coverage', () => {
   afterAll(async () => { await app.close(); });
 
   it('discovers every controller route without duplicate method/path pairs', () => {
-    expect(routes).toHaveLength(99);
+    expect(routes).toHaveLength(110);
     const keys = routes.map(routeKey);
     expect(new Set(keys).size).toBe(keys.length);
   });

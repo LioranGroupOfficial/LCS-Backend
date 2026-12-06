@@ -164,7 +164,7 @@ export class InstancesController {
   @Get(':id/users')
   async users(@Req() req: Request, @Param('id') id: string, @Res({ passthrough: true }) res: Response) {
     await connectToDatabase(); const instance = await ManagedDatabase.findById(id); if (!instance) return this.status(res, 404, { error: 'Instance not found' }); if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' });
-    const users = (instance.databaseUsers || []).map((u) => ({ username: u.username, role: u.role || 'readWrite', status: u.status || 'ACTIVE', password: u.encryptedPassword ? (() => { try { return decrypt(u.encryptedPassword!); } catch { return undefined; } })() : undefined, createdAt: u.createdAt || instance.createdAt })); const visible = instance.planId === 'free' ? users.filter((u) => u.username.toLowerCase() === (instance.username || '').toLowerCase()).slice(0, 1) : users; return { success: true, users: visible, maxUsers: instance.planId === 'free' ? 1 : 5, currentCount: visible.length };
+    const users = (instance.databaseUsers || []).map((u) => ({ username: u.username, role: u.role || 'readWrite', status: u.status || 'ACTIVE', createdAt: u.createdAt || instance.createdAt })); const visible = instance.planId === 'free' ? users.filter((u) => u.username.toLowerCase() === (instance.username || '').toLowerCase()).slice(0, 1) : users; return { success: true, users: visible, maxUsers: instance.planId === 'free' ? 1 : 5, currentCount: visible.length };
   }
 
   @Post(':id/users')

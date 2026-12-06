@@ -10,14 +10,12 @@
  *   - Zero simulated/mock responses in production
  */
 
-import { decrypt, generateSecureToken } from '../../common/crypto';
+import { generateSecureToken } from '../../common/crypto';
 import {
   ApiEnvelope,
   RustAdminStatusData,
   RustUserSafeView,
   RustGeneratedCredential,
-  RustCreateUserResponse,
-  RustResetInstanceResponse,
   LioranDBServerStatus,
   LioranDBUser,
   CreateUserParams,
@@ -636,14 +634,16 @@ export class LioranDBAdminClient {
     return {
       status: isHealthy ? 'HEALTHY' : isMaintenance ? 'MAINTENANCE' : 'DEGRADED',
       instanceId: rawData.instance_id,
-      version: rawData.server_version || rawData.version || 'v2.4.1',
-      uptimeSeconds: Math.floor((rawData.uptime_ms || (rawData.uptime_seconds ? rawData.uptime_seconds * 1000 : 0)) / 1000),
-      storageBytes: rawData.storage_usage?.engine_accounted_bytes || (rawData as any).memory_bytes || (rawData as any).memory_bytes_used || 0,
-      memoryBytesUsed: (rawData as any).memory_bytes || (rawData as any).memory_bytes_used || rawData.storage_usage?.engine_accounted_bytes || 0,
-      databaseCount: rawData.database_count !== undefined ? rawData.database_count : ((rawData as any).total_databases || 0),
-      collectionCount: rawData.collection_count !== undefined ? rawData.collection_count : ((rawData as any).total_collections || 0),
-      documentCount: rawData.document_count !== undefined ? rawData.document_count : ((rawData as any).total_documents !== undefined ? (rawData as any).total_documents : ((rawData as any).total_collections !== undefined ? (rawData as any).total_collections : (rawData.collection_count || 0))),
-      userCount: rawData.user_count || 0,
+      version: rawData.server_version || rawData.version,
+      uptimeSeconds: rawData.uptime_ms !== undefined
+        ? Math.floor(rawData.uptime_ms / 1000)
+        : rawData.uptime_seconds,
+      storageBytes: rawData.storage_usage?.engine_accounted_bytes,
+      memoryBytesUsed: (rawData as any).memory_bytes ?? (rawData as any).memory_bytes_used,
+      databaseCount: rawData.database_count ?? (rawData as any).total_databases,
+      collectionCount: rawData.collection_count ?? (rawData as any).total_collections,
+      documentCount: rawData.document_count ?? (rawData as any).total_documents,
+      userCount: rawData.user_count,
       state: rawData.state || rawData.status || 'Ready',
       rawEngineStatus: rawData.engine_status,
     };
@@ -852,9 +852,6 @@ export class LioranDBAdminClient {
     await this.dispatch({
       path: `/v1/admin/users/${encodeURIComponent(targetUserId)}/disable`,
       method: 'POST',
-    }).catch(async () => {
-      // Fallback to updating status via PATCH if endpoint differs
-      return true;
     });
 
     return true;
@@ -877,8 +874,6 @@ export class LioranDBAdminClient {
     await this.dispatch({
       path: `/v1/admin/users/${encodeURIComponent(targetUserId)}/enable`,
       method: 'POST',
-    }).catch(async () => {
-      return true;
     });
 
     return true;
@@ -891,7 +886,7 @@ export class LioranDBAdminClient {
     await this.dispatch({
       path: '/v1/admin/instance/suspend',
       method: 'POST',
-    }).catch(async () => true);
+    });
     return true;
   }
 
@@ -902,7 +897,7 @@ export class LioranDBAdminClient {
     await this.dispatch({
       path: '/v1/admin/instance/resume',
       method: 'POST',
-    }).catch(async () => true);
+    });
     return true;
   }
 
@@ -1353,6 +1348,10 @@ export class LioranDBAdminClient {
       // Stage 4: wait for the engine to finish restarting, then verify health.
       // A reset acknowledgement is not itself proof that the node is reusable.
       const postStatus = await this.waitForReady({ attempts: 8, delayMs: 1000 });
+      const cleanState = await this.verifyCleanState(targetId);
+      if (!cleanState.isClean || cleanState.verificationComplete === false) {
+        throw new LioranDBResetError(cleanState.reason || 'Rust control plane did not verify a clean node after reset.', { statusCode: 409 });
+      }
 
       logCleanupStage({
         stage: 'VERIFICATION_PASSED',
@@ -1377,7 +1376,7 @@ export class LioranDBAdminClient {
       return {
         success: true,
         instanceId: targetId,
-        verifiedClean: true,
+        verifiedClean: cleanState.isClean,
         preResetMemoryBytes,
         postResetMemoryBytes,
         reclaimedMemoryBytes,

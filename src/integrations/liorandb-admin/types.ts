@@ -145,16 +145,16 @@ export type HostingNodeCleanStatus =
 export interface LioranDBServerStatus {
   status: ServerHealthStatus | string;
   instanceId?: string;
-  version: string;
-  uptimeSeconds: number;
-  storageBytes: number;
+  version?: string;
+  uptimeSeconds?: number;
+  storageBytes?: number;
   memoryBytesUsed?: number;
-  databaseCount: number;
-  collectionCount: number;
+  databaseCount?: number;
+  collectionCount?: number;
   documentCount?: number;
   activeConnections?: number;
   opsPerSec?: number;
-  userCount: number;
+  userCount?: number;
   state: string;
   engine?: string;
   lastBackupAt?: string;

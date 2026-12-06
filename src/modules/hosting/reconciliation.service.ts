@@ -1,8 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleInit } from '@nestjs/common';
 import { connectToDatabase, HostingNode, ManagedDatabase } from '../../database';
 import { LioranDBAdminClient, logCleanupStage } from '../../integrations/liorandb-admin/client';
 import { isLocalhost, resolveControlPlaneEndpoint } from '../../integrations/liorandb-admin/url';
-import { clearExpiredHostingReservations, reconcileHostingNodeAllocation } from './allocation.service';
+import { clearExpiredHostingReservations, clearHostingNodeAssignment, getNodeMaxCapacity, reconcileHostingNodeAllocation } from './allocation.service';
 
 let activeReconciliationPromise: Promise<void> | null = null;
 let lastReconciliationCompletedAt = 0;
@@ -86,6 +86,7 @@ export async function reconcileHostingNodes(options?: { force?: boolean }): Prom
       for (const node of allNodes) {
         // Concurrency safeguard 1: never touch a node currently undergoing active reset
         if (node.status === 'RESETTING') {
+          await recoverResettingNode(node);
           continue;
         }
 
@@ -399,9 +400,69 @@ export async function reconcileHostingNodes(options?: { force?: boolean }): Prom
   return activeReconciliationPromise;
 }
 
+async function recoverResettingNode(node: any): Promise<void> {
+  const instance = await ManagedDatabase.findOne({ hostingNodeId: node._id, status: { $in: ['TERMINATING', 'VERIFYING', 'DELETING'] } }).sort({ updatedAt: -1 });
+  try {
+    const client = LioranDBAdminClient.forNode(node);
+    let clean = await client.verifyCleanState(node.serverIdentity);
+    if (!clean.isClean && instance) {
+      const reset = await client.purgeAndResetTenant({ instanceId: node.serverIdentity, expectedInstanceName: node.name, nodeId: node._id.toString() });
+      if (!reset.success || !reset.verifiedClean) throw new Error(reset.error || 'Reset recovery did not verify a clean node.');
+      clean = await client.verifyCleanState(reset.instanceId);
+    }
+    if (!clean.isClean) throw new Error(clean.reason || 'Resetting node is not clean.');
+    if (instance) {
+      instance.status = 'TERMINATED';
+      instance.terminatedAt = new Date();
+      instance.adminNotes = 'Termination completed by restart recovery after verified clean reset.';
+      await instance.save();
+      await clearHostingNodeAssignment(node._id.toString(), instance._id.toString());
+    }
+    await HostingNode.findOneAndUpdate(
+      { _id: node._id, status: 'RESETTING' },
+      { $set: { status: 'AVAILABLE', healthStatus: 'HEALTHY', cleanStatus: 'CLEAN', currentAssignedCount: 0, pendingReservations: 0, capacityRemaining: getNodeMaxCapacity(node), allocationReservations: [], lastResetAt: new Date(), lastCleanCheckAt: new Date(), serverIdentity: clean.instanceId || node.serverIdentity }, $unset: { assignedInstanceId: 1, currentAllocationId: 1, allocationExpiresAt: 1, quarantineReason: 1, quarantineCode: 1, cleanupFailureReason: 1 } },
+    );
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'Reset recovery failed.';
+    await HostingNode.findOneAndUpdate({ _id: node._id, status: 'RESETTING' }, { $set: { status: 'QUARANTINED', healthStatus: 'DEGRADED', cleanStatus: 'DIRTY', quarantineCode: 'RESET_RECOVERY_FAILED', quarantineReason: `${node.name} unavailable: reset required.`, cleanupFailureReason: reason } });
+  }
+}
+
 @Injectable()
-export class HostingReconciliationService {
+export class HostingReconciliationService implements OnModuleInit {
+  onModuleInit() {
+    if (process.env.NODE_ENV === 'test') return;
+    void reconcileHostingNodes({ force: true }).catch(() => undefined);
+  }
   reconcile(options?: { force?: boolean }) { return reconcileHostingNodes(options); }
+
+  async resetNode(nodeId: string) {
+    await connectToDatabase();
+    const node = await HostingNode.findById(nodeId);
+    if (!node) return { success: false, error: 'Hosting node not found.' };
+    if (node.allocationMode === 'SHARED') return { success: false, error: 'Shared hosting nodes cannot be factory-reset.' };
+    const occupied = await ManagedDatabase.exists({ hostingNodeId: node._id, status: { $in: ['PENDING', 'PROVISIONING', 'ACTIVE', 'RUNNING', 'SUSPENDED', 'STOPPED', 'TERMINATING', 'VERIFYING', 'RESETTING', 'DELETING'] } });
+    if (occupied) return { success: false, error: 'The hosting node still has a customer allocation. Terminate and verify that allocation first.' };
+    const claimed = await HostingNode.findOneAndUpdate(
+      { _id: node._id, status: { $in: ['AVAILABLE', 'ACTIVE', 'FAILED', 'QUARANTINED', 'MAINTENANCE'] } },
+      { $set: { status: 'RESETTING', cleanStatus: 'PENDING_VERIFICATION', lastCleanupAttemptAt: new Date() } },
+      { returnDocument: 'after' },
+    );
+    if (!claimed) return { success: false, error: 'The hosting node is already being changed. Refresh and retry.' };
+    try {
+      const result = await LioranDBAdminClient.forNode(claimed).purgeAndResetTenant({ instanceId: claimed.serverIdentity, expectedInstanceName: claimed.name, nodeId: claimed._id.toString() });
+      if (!result.success || !result.verifiedClean) throw new Error(result.error || 'Rust control plane did not verify a clean node.');
+      await HostingNode.findOneAndUpdate(
+        { _id: claimed._id, status: 'RESETTING' },
+        { $set: { status: 'AVAILABLE', healthStatus: 'HEALTHY', cleanStatus: 'CLEAN', currentAssignedCount: 0, pendingReservations: 0, capacityRemaining: getNodeMaxCapacity(claimed), allocationReservations: [], lastResetAt: new Date(), lastCleanCheckAt: new Date(), serverIdentity: result.instanceId }, $unset: { assignedInstanceId: 1, currentAllocationId: 1, allocationExpiresAt: 1, quarantineReason: 1, quarantineCode: 1, cleanupFailureReason: 1 } },
+      );
+      return result;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Hosting node reset failed.';
+      await HostingNode.findOneAndUpdate({ _id: claimed._id, status: 'RESETTING' }, { $set: { status: 'QUARANTINED', healthStatus: 'DEGRADED', cleanStatus: 'DIRTY', quarantineCode: 'RESET_FAILED', quarantineReason: `${claimed.name} unavailable: reset required.`, cleanupFailureReason: reason, lastCleanupAttemptAt: new Date() } });
+      return { success: false, error: reason };
+    }
+  }
 }
 
 

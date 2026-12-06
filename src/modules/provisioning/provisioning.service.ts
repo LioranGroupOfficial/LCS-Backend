@@ -347,11 +347,11 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
     let instance = await ManagedDatabase.findOneAndUpdate(
       {
         _id: instanceId,
-        status: { $nin: ['DELETING', 'TERMINATED'] },
+        status: { $nin: ['TERMINATING', 'VERIFYING', 'DELETING', 'TERMINATED'] },
       },
       {
         $set: {
-          status: 'DELETING',
+          status: 'TERMINATING',
           billingStoppedAt: now,
           ...( { backupStoppedAt: now } ),
         },
@@ -363,7 +363,7 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
       const existing = (await ManagedDatabase.findById(instanceId)) || (await ManagedDatabase.findOne({ providerDeploymentId: instanceId }));
       if (!existing) return { success: false, error: 'Instance not found' };
       if (existing.status === 'TERMINATED') return { success: true };
-      if (existing.status === 'DELETING') {
+      if (['TERMINATING', 'VERIFYING', 'DELETING'].includes(existing.status)) {
         return { success: false, error: 'Instance termination is already in progress' };
       }
       instance = existing;
@@ -412,6 +412,8 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
           if (!result.deleted && !result.slot_released) {
             throw new Error('Shared control plane did not confirm tenant deletion.');
           }
+          instance.status = 'VERIFYING';
+          await instance.save();
           instance.status = 'TERMINATED';
           instance.terminatedAt = now;
           await instance.save();
@@ -463,7 +465,7 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
             nodeId: node._id.toString(),
           });
 
-          if (!purgeResult.success) {
+          if (!purgeResult.success || !purgeResult.verifiedClean) {
             throw new Error(`Server reset failed on termination: ${purgeResult.error || 'Check failed'}`);
           }
 
@@ -493,6 +495,8 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
             $pull: { allocationReservations: { instanceId: instance._id.toString() } },
           });
 
+          instance.status = 'VERIFYING';
+          await instance.save();
           instance.status = 'TERMINATED';
           instance.terminatedAt = now;
           await instance.save();
