@@ -137,7 +137,7 @@ export class InstancesController {
     if (!uri) return this.status(res, 409, { error: 'The customer connection credentials are not available yet.' });
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate'); res.setHeader('Pragma', 'no-cache'); res.setHeader('Expires', '0');
     await createAuditLog({ actorId: req.authUser!.userId, actorRole: req.authUser!.role, action: 'CREDENTIALS_REVEALED', entityType: 'ManagedDatabase', entityId: id });
-    return { success: true, connectionUri: uri, host: inst.host, port: inst.port, grpcUrl: inst.grpcUrl, grpcPort: inst.grpcPort, databaseName, username: inst.username, serverVersion: inst.serverVersion };
+    return { success: true, connectionReady: Boolean(uri) && ['ACTIVE', 'RUNNING'].includes(inst.status), connectionUri: uri, host: inst.host, port: inst.port, grpcUrl: inst.grpcUrl, grpcPort: inst.grpcPort, databaseName, username: inst.username, serverVersion: inst.serverVersion };
   }
 
   @Get(':id/metrics')

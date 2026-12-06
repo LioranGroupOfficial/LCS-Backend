@@ -97,11 +97,25 @@ export interface RustResetInstanceResponse {
 export interface RustProvisionInstanceResponse {
   instance_id: string;
   lifecycle_state: string;
+  allocation_type?: string;
+  database_id: string;
   database: string;
+  database_name?: string;
   user?: string;
+  user_id?: string;
   username: string;
-  generated_password?: string;
+  requested_username?: string;
+  generated_password?: string | null;
   roles?: string[];
+  connection?: {
+    base_uri?: string;
+    http_endpoint?: string;
+    grpc_endpoint?: string;
+    tls_mode?: string;
+    database?: string;
+    username?: string;
+  };
+  connection_ready?: boolean;
   clean_state_before_provisioning?: {
     is_clean?: boolean;
     engine_state?: string;
@@ -269,7 +283,6 @@ export interface PurgeAndResetTenantResult {
   collectionsRemoved?: number;
   documentsRemoved?: number;
   usersRemoved?: number;
-  rotatedRootPassword?: string;
   resetCompletedAt?: string;
   error?: string;
 }

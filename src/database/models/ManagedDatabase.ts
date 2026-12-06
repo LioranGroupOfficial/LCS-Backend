@@ -79,6 +79,7 @@ export interface IManagedDatabase extends Document {
   /** Immutable Rust tenant allocation identity. Kept separate from display/database names. */
   sharedTenantId?: string;
   providerDeploymentId?: string;
+  providerDatabaseId?: string;
   hostingNodeId?: Types.ObjectId;
   allocationToken?: string; // Fencing token matching HostingNode.currentAllocationId
   provisioningStage?: string; // Explicit sub-stage during provisioning
@@ -171,6 +172,7 @@ const ManagedDatabaseSchema = new Schema<IManagedDatabase>(
     adminNotes: { type: String },
     sharedTenantId: { type: String, index: true },
     providerDeploymentId: { type: String },
+    providerDatabaseId: { type: String },
     allocationToken: { type: String, index: true },
     provisioningStage: { type: String },
     lastProvisioningError: { type: String },

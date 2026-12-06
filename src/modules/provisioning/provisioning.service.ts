@@ -27,10 +27,15 @@ import { bindHostingReservationToInstance, clearHostingNodeAssignment, finalizeH
 import { getManagedSharedTenantId, provisionFreeSharedTenant } from '../shared-hosting/shared-hosting.service';
 
 function provisioningLog(operationId: string, stage: string, fields: Record<string, unknown> = {}): void {
-  const safe = Object.fromEntries(Object.entries(fields).map(([key, value]) => [
-    key,
-    /password|token|secret|credential|uri/i.test(key) ? '[REDACTED]' : value,
-  ]));
+  const sanitize = (key: string, value: unknown): unknown => {
+    if (/password|token|secret|credential|uri/i.test(key)) return '[REDACTED]';
+    if (Array.isArray(value)) return value.map((item) => sanitize(key, item));
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([childKey, childValue]) => [childKey, sanitize(childKey, childValue)]));
+    }
+    return value;
+  };
+  const safe = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, sanitize(key, value)]));
   console.info(JSON.stringify({ event: 'provisioning', operationId, stage, ...safe, timestamp: new Date().toISOString() }));
 }
 
@@ -55,6 +60,12 @@ export interface DeploymentResult {
   serverVersion?: string;
   nativeConnectionUri?: string;
   generatedPassword?: string;
+  providerDatabaseId?: string;
+  effectiveUsername?: string;
+  connectionHost?: string;
+  connectionPort?: number;
+  httpEndpoint?: string;
+  grpcEndpoint?: string;
   error?: string;
 }
 
@@ -148,15 +159,19 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         idempotencyKey: params.idempotencyKey,
       });
       const customerPassword = provisioned.generated_password || activePassword;
+      const effectiveUsername = provisioned.username || provisioned.connection?.username || activeUsername;
+      const databaseName = provisioned.database_name || provisioned.database || params.databaseName || 'default';
+      const endpoint = provisioned.connection?.grpc_endpoint || provisioned.connection?.http_endpoint || node.dbUrl;
+      const endpointUrl = new URL(endpoint.includes('://') ? endpoint : `http://${endpoint}`);
 
       // 4. Construct canonical native LioranDB connection URI
       const isTls = node.protocol === 'https';
       const nativeUri = buildLioranDBConnectionUri({
-        username: activeUsername,
+        username: effectiveUsername,
         password: customerPassword,
-        host: node.dbUrl,
-        port: node.port || 27018,
-        database: params.databaseName || 'default',
+        host: endpointUrl.hostname,
+        port: endpointUrl.port ? Number(endpointUrl.port) : (node.port || 27018),
+        database: databaseName,
         scheme: isTls ? 'liorandb+https' : 'liorandb',
         tls: isTls,
         transport: 'auto',
@@ -166,6 +181,12 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
       return {
         success: true,
         providerDeploymentId: provisioned.instance_id,
+        providerDatabaseId: provisioned.database_id,
+        effectiveUsername,
+        connectionHost: endpointUrl.hostname,
+        connectionPort: endpointUrl.port ? Number(endpointUrl.port) : (node.port || 27018),
+        httpEndpoint: provisioned.connection?.http_endpoint,
+        grpcEndpoint: provisioned.connection?.grpc_endpoint,
         serverVersion: status.version,
         nativeConnectionUri: nativeUri,
         generatedPassword: customerPassword,
@@ -445,7 +466,7 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
               pendingReservations: 0,
               lastResetAt: now,
               lastCleanCheckAt: now,
-              ...(purgeResult.rotatedRootPassword ? { lastCredentialRotationAt: now } : {}),
+              ...(purgeResult.resetCompletedAt ? { lastCredentialRotationAt: now } : {}),
               adminNotes: `Purged and reset on ${now.toISOString()}. Pre-mem: ${purgeResult.preResetMemoryBytes || 'N/A'}, Post-mem: ${purgeResult.postResetMemoryBytes || 'N/A'}`,
             },
             $unset: {
@@ -744,7 +765,7 @@ async function autoRecoverQuarantinedDedicatedNode(): Promise<boolean> {
           allocationReservations: [],
           lastResetAt: now,
           lastHealthCheckAt: now,
-          ...(purgeResult.rotatedRootPassword ? { lastCredentialRotationAt: now } : {}),
+          ...(purgeResult.resetCompletedAt ? { lastCredentialRotationAt: now } : {}),
         },
         $unset: {
           currentAllocationId: 1,
@@ -1243,6 +1264,13 @@ export async function allocateAndProvisionInstance(
 
   instance.encryptedConnectionUri = encrypt(deploymentResult.nativeConnectionUri);
   instance.encryptedControlPlaneCredential = encrypt(effectivePassword);
+  instance.username = deploymentResult.effectiveUsername || instance.username;
+  instance.rootUsername = deploymentResult.effectiveUsername || instance.rootUsername;
+  instance.providerDatabaseId = deploymentResult.providerDatabaseId;
+  instance.host = deploymentResult.connectionHost || instance.host;
+  instance.port = deploymentResult.connectionPort || instance.port;
+  instance.grpcUrl = deploymentResult.grpcEndpoint || instance.grpcUrl;
+  instance.grpcPort = deploymentResult.grpcEndpoint ? Number(new URL(`http://${deploymentResult.grpcEndpoint}`).port || instance.grpcPort || 27019) : instance.grpcPort;
   instance.status = 'ACTIVE';
   instance.provisioningStage = 'COMPLETED';
   instance.provisionedAt = finalNow;
@@ -1490,6 +1518,13 @@ export async function provisionInstance(
 
   // 4. Store encrypted native connection URI and admin password, mark ACTIVE
   instance.encryptedConnectionUri = encrypt(deploymentResult.nativeConnectionUri);
+  instance.username = deploymentResult.effectiveUsername || instance.username;
+  instance.rootUsername = deploymentResult.effectiveUsername || instance.rootUsername;
+  instance.providerDatabaseId = deploymentResult.providerDatabaseId;
+  instance.host = deploymentResult.connectionHost || instance.host;
+  instance.port = deploymentResult.connectionPort || instance.port;
+  instance.grpcUrl = deploymentResult.grpcEndpoint || instance.grpcUrl;
+  instance.grpcPort = deploymentResult.grpcEndpoint ? Number(new URL(`http://${deploymentResult.grpcEndpoint}`).port || instance.grpcPort || 27019) : instance.grpcPort;
   if (deploymentResult.generatedPassword) {
     instance.encryptedControlPlaneCredential = encrypt(deploymentResult.generatedPassword);
   }

@@ -193,6 +193,7 @@ export class LioranDBAdminClient {
   private controlPlaneToken?: string;
   private gatewayToken?: string;
   private timeoutMs: number;
+  private lastRequestId?: string;
 
   constructor(options: LioranDBClientOptions & { token?: string }) {
     this.instanceId = options.instanceId;
@@ -341,6 +342,7 @@ export class LioranDBAdminClient {
       const timer = setTimeout(() => controller.abort(), timeout);
 
       try {
+        this.lastRequestId = requestId;
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
@@ -428,6 +430,20 @@ export class LioranDBAdminClient {
             code: envelope.error.code,
             requestId,
           });
+        }
+
+        if (path === '/v1/admin/instance/provision') {
+          const data = envelope?.data;
+          console.info('[ControlPlane] Provisioning response received', JSON.stringify({
+            endpoint: this.endpoint,
+            httpStatus: response.status,
+            requestId,
+            fieldNames: data && typeof data === 'object' ? Object.keys(data as object).sort() : [],
+            hasGeneratedPassword: Boolean(data && typeof data === 'object' && 'generated_password' in data && (data as Record<string, unknown>).generated_password),
+            connectionFieldNames: data && typeof data === 'object' && (data as Record<string, unknown>).connection && typeof (data as Record<string, unknown>).connection === 'object'
+              ? Object.keys((data as Record<string, unknown>).connection as object).sort()
+              : [],
+          }));
         }
 
         // Return data from envelope or raw parsed payload
@@ -983,7 +999,21 @@ export class LioranDBAdminClient {
       idempotencyKey: params.idempotencyKey,
       timeoutMs: 30000,
     });
-    if (!result?.instance_id || !result.username || !result.generated_password) {
+    const missingRequiredFields = [
+      ['instance_id', result?.instance_id],
+      ['lifecycle_state', result?.lifecycle_state],
+      ['database_id', result?.database_id],
+      ['database', result?.database || result?.database_name],
+      ['username', result?.username || result?.user],
+    ].filter(([, value]) => typeof value !== 'string' || !value.trim()).map(([name]) => name);
+    if (missingRequiredFields.length > 0) {
+      console.warn('[ControlPlane] Invalid provisioning response', JSON.stringify({
+        endpoint: this.endpoint,
+        httpStatus: 200,
+        requestId: this.lastRequestId,
+        fieldNames: result && typeof result === 'object' ? Object.keys(result as object).sort() : [],
+        missingRequiredFields,
+      }));
       throw new LioranDBAdminError('Rust control plane returned an incomplete provisioning response.', {
         code: 'INVALID_PROVISIONING_RESPONSE',
         statusCode: 502,
@@ -1417,7 +1447,6 @@ export class LioranDBAdminClient {
         collectionsRemoved,
         documentsRemoved,
         usersRemoved,
-        rotatedRootPassword: newRootPass,
         resetCompletedAt: new Date().toISOString(),
       };
     } catch (err: unknown) {
