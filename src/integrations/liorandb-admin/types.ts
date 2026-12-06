@@ -143,7 +143,10 @@ export interface RustCleanStateResponse {
   customer_collection_count?: number;
   customer_document_count?: number;
   customer_user_count?: number;
-  residual_customer_resources?: string[] | Array<Record<string, unknown> | string> | Record<string, unknown>;
+  residual_customer_resources?:
+    | string[]
+    | Array<Record<string, unknown> | string>
+    | Record<string, unknown>;
   failure_reasons?: string[];
   reasons?: string[];
   system_databases?: string[];
@@ -161,11 +164,7 @@ export type CleanVerificationStatus =
   | 'COMMUNICATION_ERROR';
 
 export type HostingNodeCleanStatus =
-  | 'CLEAN'
-  | 'DIRTY'
-  | 'NOT_VERIFIED'
-  | 'PENDING_VERIFICATION'
-  | 'UNKNOWN';
+  'CLEAN' | 'DIRTY' | 'NOT_VERIFIED' | 'PENDING_VERIFICATION' | 'UNKNOWN';
 
 // ==========================================
 // Dashboard High-Level Types
@@ -190,7 +189,14 @@ export interface LioranDBServerStatus {
   rawEngineStatus?: unknown;
 }
 
-export type DatabaseUserRole = 'read_write' | 'read_only' | 'write_only' | 'admin' | 'readWrite' | 'read' | 'dbAdmin';
+export type DatabaseUserRole =
+  | 'read_write'
+  | 'read_only'
+  | 'write_only'
+  | 'admin'
+  | 'readWrite'
+  | 'read'
+  | 'dbAdmin';
 export type DatabaseUserStatus = 'ACTIVE' | 'DISABLED';
 
 export interface LioranDBUser {
@@ -311,3 +317,12 @@ export interface LioranDBAdminRequestOptions {
   retries?: number;
 }
 
+export interface CustomerReadinessResult {
+  database: string;
+  username: string;
+  authenticated: boolean;
+  databaseVisible: boolean;
+  permissionsVerified: boolean;
+  ready: boolean;
+  routes: string[];
+}

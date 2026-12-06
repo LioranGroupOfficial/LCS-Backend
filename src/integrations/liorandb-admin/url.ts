@@ -20,14 +20,21 @@ export function isLocalhost(rawHostOrUrl: string): boolean {
   if (!rawHostOrUrl || typeof rawHostOrUrl !== 'string') return false;
 
   let cleaned = rawHostOrUrl.trim().toLowerCase();
-  cleaned = cleaned.replace(/^(https?:\/\/|grpc:\/\/|liorandb(\+(https?))?:\/\/)/i, '');
+  cleaned = cleaned.replace(
+    /^(https?:\/\/|grpc:\/\/|liorandb(\+(https?))?:\/\/)/i,
+    '',
+  );
   cleaned = cleaned.split('/')[0].split('?')[0];
 
   if (cleaned.startsWith('[') && cleaned.endsWith(']')) {
     cleaned = cleaned.slice(1, -1);
   }
 
-  if (cleaned === '::1' || cleaned === '0000:0000:0000:0000:0000:0000:0000:0001' || cleaned === '::') {
+  if (
+    cleaned === '::1' ||
+    cleaned === '0000:0000:0000:0000:0000:0000:0000:0001' ||
+    cleaned === '::'
+  ) {
     return true;
   }
 
@@ -48,7 +55,10 @@ export function isLocalhost(rawHostOrUrl: string): boolean {
 /**
  * Validates a hostname or IP against SSRF blacklists (metadata services, private ranges in production).
  */
-export function validateHostnameSSRF(hostname: string, allowPrivate = false): void {
+export function validateHostnameSSRF(
+  hostname: string,
+  allowPrivate = false,
+): void {
   const h = hostname.toLowerCase().trim();
 
   // Cloud metadata services - always blocked
@@ -60,15 +70,20 @@ export function validateHostnameSSRF(hostname: string, allowPrivate = false): vo
     h === '100.100.100.200' ||
     h.startsWith('169.254.')
   ) {
-    throw new LioranDBAdminError(`Access to cloud metadata destination '${h}' is prohibited.`, {
-      code: 'SSRF_BLOCKED',
-      statusCode: 400,
-    });
+    throw new LioranDBAdminError(
+      `Access to cloud metadata destination '${h}' is prohibited.`,
+      {
+        code: 'SSRF_BLOCKED',
+        statusCode: 400,
+      },
+    );
   }
 
   // In production, block internal private IP ranges unless explicitly allowed
   const isProd = process.env.NODE_ENV === 'production';
-  const allowPrivateEnv = process.env.ALLOW_PRIVATE_CONTROL_PLANE === 'true' || process.env.LIORANDB_ALLOW_LOCALHOST === 'true';
+  const allowPrivateEnv =
+    process.env.ALLOW_PRIVATE_CONTROL_PLANE === 'true' ||
+    process.env.LIORANDB_ALLOW_LOCALHOST === 'true';
 
   if (isProd && !allowPrivate && !allowPrivateEnv) {
     if (
@@ -81,10 +96,13 @@ export function validateHostnameSSRF(hostname: string, allowPrivate = false): vo
       h.startsWith('192.168.') ||
       /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(h)
     ) {
-      throw new LioranDBAdminError(`Access to private or loopback destination '${h}' is not permitted in production.`, {
-        code: 'SSRF_PRIVATE_BLOCKED',
-        statusCode: 400,
-      });
+      throw new LioranDBAdminError(
+        `Access to private or loopback destination '${h}' is not permitted in production.`,
+        {
+          code: 'SSRF_PRIVATE_BLOCKED',
+          statusCode: 400,
+        },
+      );
     }
   }
 }
@@ -99,19 +117,29 @@ export function validateHostnameSSRF(hostname: string, allowPrivate = false): vo
  *   "https://cx01.manage.db.liorandb.com/v1/admin/status" -> "https://cx01.manage.db.liorandb.com"
  *   "http://127.0.0.1:27018/v1/admin/status"              -> "http://127.0.0.1:27018"
  */
-export function normalizeControlPlaneUrl(rawUrl: string, options?: { allowPrivate?: boolean }): string {
+export function normalizeControlPlaneUrl(
+  rawUrl: string,
+  options?: { allowPrivate?: boolean },
+): string {
   if (!rawUrl || typeof rawUrl !== 'string') {
-    throw new LioranDBAdminError('Invalid control-plane URL: URL must be a non-empty string.', {
-      code: 'INVALID_CONTROL_PLANE_URL',
-      statusCode: 500,
-    });
+    throw new LioranDBAdminError(
+      'Invalid control-plane URL: URL must be a non-empty string.',
+      {
+        code: 'INVALID_CONTROL_PLANE_URL',
+        statusCode: 500,
+      },
+    );
   }
 
   let trimmed = rawUrl.trim();
 
   // If no scheme provided, default to http:// for localhost/27018, https:// for remote domains
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//i.test(trimmed)) {
-    if (trimmed.includes(':443') || trimmed.includes(':8443') || !isLocalhost(trimmed)) {
+    if (
+      trimmed.includes(':443') ||
+      trimmed.includes(':8443') ||
+      !isLocalhost(trimmed)
+    ) {
       trimmed = `https://${trimmed}`;
     } else {
       trimmed = `http://${trimmed}`;
@@ -124,7 +152,24 @@ export function normalizeControlPlaneUrl(rawUrl: string, options?: { allowPrivat
   } catch (err: unknown) {
     throw new LioranDBAdminError(
       `Invalid control-plane URL format '${rawUrl}': ${(err as Error).message}`,
-      { code: 'INVALID_CONTROL_PLANE_URL', statusCode: 500 }
+      { code: 'INVALID_CONTROL_PLANE_URL', statusCode: 500 },
+    );
+  }
+
+  // A management client must never speak HTTP to a customer gRPC hostname.
+  // Hosting nodes may still store the data-plane hostname, so normalize the
+  // canonical cxNN form to the protected management subdomain at the edge.
+  const grpcHostMatch = parsed.hostname.match(
+    /^(cx\d+)\.grpc\.liorandb\.com$/i,
+  );
+  if (grpcHostMatch) {
+    parsed = new URL(
+      `https://${grpcHostMatch[1].toLowerCase()}.manage.db.liorandb.com`,
+    );
+  } else if (/\.grpc\.liorandb\.com$/i.test(parsed.hostname)) {
+    throw new LioranDBAdminError(
+      `Refusing management request to gRPC hostname '${parsed.hostname}'. Configure the node management endpoint.`,
+      { code: 'GRPC_MANAGEMENT_ENDPOINT_FORBIDDEN', statusCode: 500 },
     );
   }
 
@@ -132,7 +177,7 @@ export function normalizeControlPlaneUrl(rawUrl: string, options?: { allowPrivat
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new LioranDBAdminError(
       `Unsupported control-plane protocol '${parsed.protocol}'. Only 'http:' and 'https:' are supported.`,
-      { code: 'UNSUPPORTED_PROTOCOL', statusCode: 500 }
+      { code: 'UNSUPPORTED_PROTOCOL', statusCode: 500 },
     );
   }
 
@@ -144,10 +189,15 @@ export function normalizeControlPlaneUrl(rawUrl: string, options?: { allowPrivat
 
   // In production, enforce HTTPS for public management endpoints
   const isProd = process.env.NODE_ENV === 'production';
-  if (isProd && protocol === 'http:' && !isLocalhost(hostname) && process.env.ALLOW_INSECURE_HTTP !== 'true') {
+  if (
+    isProd &&
+    protocol === 'http:' &&
+    !isLocalhost(hostname) &&
+    process.env.ALLOW_INSECURE_HTTP !== 'true'
+  ) {
     throw new LioranDBAdminError(
       `Insecure HTTP is not allowed for public management endpoint '${hostname}'. HTTPS is required.`,
-      { code: 'HTTPS_REQUIRED', statusCode: 400 }
+      { code: 'HTTPS_REQUIRED', statusCode: 400 },
     );
   }
 
@@ -185,7 +235,7 @@ export function normalizeControlPlaneUrl(rawUrl: string, options?: { allowPrivat
  */
 export function resolveControlPlaneEndpoint(
   nodeOrInstance?: NodeEndpointInput | null,
-  explicitUrl?: string
+  explicitUrl?: string,
 ): string {
   if (explicitUrl && explicitUrl.trim()) {
     return normalizeControlPlaneUrl(explicitUrl);
@@ -197,10 +247,16 @@ export function resolveControlPlaneEndpoint(
   if (nodeOrInstance) {
     const rawEndpoint = nodeOrInstance.controlPlaneEndpoint?.trim();
     const host = (nodeOrInstance.dbUrl || nodeOrInstance.host || '').trim();
-    const protocol = (nodeOrInstance.protocol || 'http').toLowerCase() === 'https' ? 'https' : 'http';
+    const protocol =
+      (nodeOrInstance.protocol || 'http').toLowerCase() === 'https'
+        ? 'https'
+        : 'http';
     let httpPort = nodeOrInstance.httpPort || nodeOrInstance.port;
 
-    const nodeIsLocal = isLocalhost(host) || (rawEndpoint ? isLocalhost(rawEndpoint) : false) || Boolean(nodeOrInstance.isDefault);
+    const nodeIsLocal =
+      isLocalhost(host) ||
+      (rawEndpoint ? isLocalhost(rawEndpoint) : false) ||
+      Boolean(nodeOrInstance.isDefault);
 
     // If it's a local development node and envUrl is configured, envUrl takes authoritative precedence
     if (nodeIsLocal && envUrl) {
@@ -221,9 +277,13 @@ export function resolveControlPlaneEndpoint(
 
     // If host matches CX node pattern (e.g. cx01.db.liorandb.com or cx01.manage.db.liorandb.com),
     // always map to protected management endpoint https://cxNN.manage.db.liorandb.com
-    const cxMatch = host.match(/^(cx\d+)\.(?:manage\.)?(?:db\.)?liorandb\.com$/i);
+    const cxMatch = host.match(
+      /^(cx\d+)\.(?:(?:grpc|manage)\.)?(?:db\.)?liorandb\.com$/i,
+    );
     if (cxMatch) {
-      return normalizeControlPlaneUrl(`https://${cxMatch[1].toLowerCase()}.manage.db.liorandb.com`);
+      return normalizeControlPlaneUrl(
+        `https://${cxMatch[1].toLowerCase()}.manage.db.liorandb.com`,
+      );
     }
 
     // Fallback using host + httpPort + protocol
@@ -257,7 +317,7 @@ export function resolveControlPlaneEndpoint(
  */
 export function resolveControlPlaneToken(
   nodeOrInstance?: (NodeEndpointInput & { hostingNodeId?: any }) | null,
-  explicitToken?: string
+  explicitToken?: string,
 ): string | undefined {
   if (explicitToken && explicitToken.trim()) {
     return explicitToken.trim();
@@ -271,12 +331,17 @@ export function resolveControlPlaneToken(
     (nodeOrInstance as any).hostingNodeId.encryptedControlPlaneToken
   ) {
     try {
-      const decrypted = decrypt((nodeOrInstance as any).hostingNodeId.encryptedControlPlaneToken);
+      const decrypted = decrypt(
+        (nodeOrInstance as any).hostingNodeId.encryptedControlPlaneToken,
+      );
       if (decrypted && decrypted.trim()) {
         return decrypted.trim();
       }
     } catch (err) {
-      console.warn('[ControlPlane] Failed to decrypt populated node control-plane token:', (err as Error).message);
+      console.warn(
+        '[ControlPlane] Failed to decrypt populated node control-plane token:',
+        (err as Error).message,
+      );
     }
   }
 
@@ -288,7 +353,10 @@ export function resolveControlPlaneToken(
         return decrypted.trim();
       }
     } catch (err) {
-      console.warn('[ControlPlane] Failed to decrypt node control-plane token:', (err as Error).message);
+      console.warn(
+        '[ControlPlane] Failed to decrypt node control-plane token:',
+        (err as Error).message,
+      );
     }
   }
 
@@ -300,7 +368,10 @@ export function resolveControlPlaneToken(
         return decrypted.trim();
       }
     } catch (err) {
-      console.warn('[ControlPlane] Failed to decrypt instance control-plane credential:', (err as Error).message);
+      console.warn(
+        '[ControlPlane] Failed to decrypt instance control-plane credential:',
+        (err as Error).message,
+      );
     }
   }
 
@@ -311,4 +382,3 @@ export function resolveControlPlaneToken(
     undefined
   );
 }
-

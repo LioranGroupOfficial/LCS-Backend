@@ -13,30 +13,74 @@
  */
 
 import { Injectable } from '@nestjs/common';
-import { connectToDatabase, ManagedDatabase, HostingNode, BillingInterval } from '../../database';
-import { encrypt, generateSecureToken, generateDatabasePassword } from '../../common/crypto';
+import {
+  connectToDatabase,
+  ManagedDatabase,
+  HostingNode,
+  BillingInterval,
+} from '../../database';
+import {
+  encrypt,
+  generateSecureToken,
+  generateDatabasePassword,
+} from '../../common/crypto';
 import { BACKUP_MONTHLY_PAISE, getPlan } from '../billing/plans';
 import type { IManagedDatabase } from '../../database/models/ManagedDatabase';
 import type { IHostingNode } from '../../database/models/HostingNode';
 import { LioranDBAdminClient } from '../../integrations/liorandb-admin/client';
 import { buildLioranDBConnectionUri } from '../../integrations/liorandb-admin/uri';
 import { resolveControlPlaneEndpoint } from '../../integrations/liorandb-admin/url';
-import { LioranDBAdminError, LioranDBUnreachableError } from '../../integrations/liorandb-admin/errors';
+import {
+  LioranDBAdminError,
+  LioranDBUnreachableError,
+} from '../../integrations/liorandb-admin/errors';
 import { reconcileHostingNodes } from '../hosting/reconciliation.service';
-import { bindHostingReservationToInstance, clearHostingNodeAssignment, finalizeHostingNodeSlot, getNodeMaxCapacity, releaseHostingNodeAssignment, releaseHostingNodeReservation, reserveHostingNodeSlot } from '../hosting/allocation.service';
-import { getManagedSharedTenantId, provisionFreeSharedTenant } from '../shared-hosting/shared-hosting.service';
+import {
+  bindHostingReservationToInstance,
+  clearHostingNodeAssignment,
+  finalizeHostingNodeSlot,
+  getNodeMaxCapacity,
+  releaseHostingNodeAssignment,
+  releaseHostingNodeReservation,
+  reserveHostingNodeSlot,
+} from '../hosting/allocation.service';
+import {
+  getManagedSharedTenantId,
+  provisionFreeSharedTenant,
+} from '../shared-hosting/shared-hosting.service';
 
-function provisioningLog(operationId: string, stage: string, fields: Record<string, unknown> = {}): void {
+function provisioningLog(
+  operationId: string,
+  stage: string,
+  fields: Record<string, unknown> = {},
+): void {
   const sanitize = (key: string, value: unknown): unknown => {
     if (/password|token|secret|credential|uri/i.test(key)) return '[REDACTED]';
     if (Array.isArray(value)) return value.map((item) => sanitize(key, item));
     if (value && typeof value === 'object') {
-      return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([childKey, childValue]) => [childKey, sanitize(childKey, childValue)]));
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).map(
+          ([childKey, childValue]) => [
+            childKey,
+            sanitize(childKey, childValue),
+          ],
+        ),
+      );
     }
     return value;
   };
-  const safe = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, sanitize(key, value)]));
-  console.info(JSON.stringify({ event: 'provisioning', operationId, stage, ...safe, timestamp: new Date().toISOString() }));
+  const safe = Object.fromEntries(
+    Object.entries(fields).map(([key, value]) => [key, sanitize(key, value)]),
+  );
+  console.info(
+    JSON.stringify({
+      event: 'provisioning',
+      operationId,
+      stage,
+      ...safe,
+      timestamp: new Date().toISOString(),
+    }),
+  );
 }
 
 export interface DeploymentParams {
@@ -83,7 +127,9 @@ interface ProvisioningConnectionMetadata {
   tls_mode?: string;
 }
 
-export function selectProvisioningDataEndpoint(connection?: ProvisioningConnectionMetadata): {
+export function selectProvisioningDataEndpoint(
+  connection?: ProvisioningConnectionMetadata,
+): {
   transport: DataTransport;
   endpoint: string;
   tls: boolean;
@@ -92,13 +138,17 @@ export function selectProvisioningDataEndpoint(connection?: ProvisioningConnecti
   const httpEndpoint = connection?.http_endpoint?.trim();
   const endpoint = grpcEndpoint || httpEndpoint;
   if (!endpoint) {
-    throw new Error('Provisioning response did not include a supported HTTP or gRPC endpoint.');
+    throw new Error(
+      'Provisioning response did not include a supported HTTP or gRPC endpoint.',
+    );
   }
 
   const transport: DataTransport = grpcEndpoint ? 'grpc' : 'http';
   const tlsMode = connection?.tls_mode?.trim().toLowerCase() || '';
   const tls = tlsMode
-    ? !/(^|[^a-z])(disabled|plain|plaintext|insecure|false)([^a-z]|$)/i.test(tlsMode)
+    ? !/(^|[^a-z])(disabled|plain|plaintext|insecure|false)([^a-z]|$)/i.test(
+        tlsMode,
+      )
     : endpoint.startsWith('https://');
 
   return { transport, endpoint, tls };
@@ -122,43 +172,67 @@ function logReadinessFailureDiagnostics(params: {
   error: unknown;
   response?: ReadinessResponseDiagnostics;
 }): void {
-  const error = params.error && typeof params.error === 'object' ? params.error as Record<string, unknown> : {};
+  const error =
+    params.error && typeof params.error === 'object'
+      ? (params.error as Record<string, unknown>)
+      : {};
   const response = params.response;
   const contentType = response?.contentType || 'missing';
-  const contentLength = response?.contentLength && /^\d+$/.test(response.contentLength)
-    ? Number(response.contentLength)
-    : undefined;
-  const actualResponseFormat = params.selectedTransport === 'grpc'
-    ? 'binary gRPC response'
-    : contentLength === 0
-      ? 'empty body'
-      : /html/i.test(contentType)
-        ? 'HTML/proxy response'
-        : /json/i.test(contentType)
-          ? (error.detail === 'LioranDB returned malformed JSON.' ? 'incompatible or malformed JSON' : 'JSON')
-          : /text/i.test(contentType)
-            ? 'plain text'
-            : contentType === 'missing'
-              ? 'unknown body format'
-              : 'binary data';
+  const contentLength =
+    response?.contentLength && /^\d+$/.test(response.contentLength)
+      ? Number(response.contentLength)
+      : undefined;
+  const actualResponseFormat =
+    params.selectedTransport === 'grpc'
+      ? 'binary gRPC response'
+      : contentLength === 0
+        ? 'empty body'
+        : /html/i.test(contentType)
+          ? 'HTML/proxy response'
+          : /json/i.test(contentType)
+            ? error.detail === 'LioranDB returned malformed JSON.'
+              ? 'incompatible or malformed JSON'
+              : 'JSON'
+            : /text/i.test(contentType)
+              ? 'plain text'
+              : contentType === 'missing'
+                ? 'unknown body format'
+                : 'binary data';
 
-  console.warn('[Provisioning] Readiness request diagnostics', JSON.stringify({
-    method: 'GET',
-    endpointPath: `/v1/databases/${encodeURIComponent(params.database)}/collections`,
-    endpointHost: (() => { try { return new URL(params.endpoint.includes('://') ? params.endpoint : `http://${params.endpoint}`).host; } catch { return '[invalid-endpoint]'; } })(),
-    httpStatus: response?.httpStatus ?? error.httpStatus ?? 'unavailable',
-    contentType,
-    responseBodyLength: contentLength ?? 'unavailable',
-    expectedResponseFormat: params.selectedTransport === 'grpc' ? 'binary gRPC data response' : 'JSON API envelope',
-    actualResponseFormat,
-    selectedTransport: params.selectedTransport,
-    tls: params.tls,
-    authentication: 'Bearer [REDACTED] / credential login handled by driver',
-    requestPayload: 'none for collection-list request',
-    requestId: response?.requestId || error.requestId || 'unavailable',
-    errorCode: typeof error.code === 'string' ? error.code : 'unknown',
-    errorDetail: typeof error.detail === 'string' ? error.detail : 'unavailable',
-  }));
+  console.warn(
+    '[Provisioning] Readiness request diagnostics',
+    JSON.stringify({
+      method: 'GET',
+      endpointPath: `/v1/databases/${encodeURIComponent(params.database)}/collections`,
+      endpointHost: (() => {
+        try {
+          return new URL(
+            params.endpoint.includes('://')
+              ? params.endpoint
+              : `http://${params.endpoint}`,
+          ).host;
+        } catch {
+          return '[invalid-endpoint]';
+        }
+      })(),
+      httpStatus: response?.httpStatus ?? error.httpStatus ?? 'unavailable',
+      contentType,
+      responseBodyLength: contentLength ?? 'unavailable',
+      expectedResponseFormat:
+        params.selectedTransport === 'grpc'
+          ? 'binary gRPC data response'
+          : 'JSON API envelope',
+      actualResponseFormat,
+      selectedTransport: params.selectedTransport,
+      tls: params.tls,
+      authentication: 'Bearer [REDACTED] / credential login handled by driver',
+      requestPayload: 'none for collection-list request',
+      requestId: response?.requestId || error.requestId || 'unavailable',
+      errorCode: typeof error.code === 'string' ? error.code : 'unknown',
+      errorDetail:
+        typeof error.detail === 'string' ? error.detail : 'unavailable',
+    }),
+  );
 }
 
 export interface CredentialResult {
@@ -168,16 +242,36 @@ export interface CredentialResult {
 }
 
 export type DeploymentStatusResult =
-  | { status: 'ACTIVE' | 'PROVISIONING' | 'SUSPENDED' | 'FAILED' | 'READY' | 'MAINTENANCE'; version?: string; uptimeSeconds?: number }
+  | {
+      status:
+        | 'ACTIVE'
+        | 'PROVISIONING'
+        | 'SUSPENDED'
+        | 'FAILED'
+        | 'READY'
+        | 'MAINTENANCE';
+      version?: string;
+      uptimeSeconds?: number;
+    }
   | { status: 'UNKNOWN'; error: string };
 
 export interface LioranProvisioningProvider {
   createDeployment(params: DeploymentParams): Promise<DeploymentResult>;
-  suspendDeployment(providerDeploymentId: string, reason?: string): Promise<{ success: boolean; error?: string }>;
-  resumeDeployment(providerDeploymentId: string): Promise<{ success: boolean; error?: string }>;
+  suspendDeployment(
+    providerDeploymentId: string,
+    reason?: string,
+  ): Promise<{ success: boolean; error?: string }>;
+  resumeDeployment(
+    providerDeploymentId: string,
+  ): Promise<{ success: boolean; error?: string }>;
   rotateCredentials(instanceId: string): Promise<CredentialResult>;
-  resetDeployment(instanceId: string, confirmation: string): Promise<{ success: boolean; error?: string }>;
-  terminateDeployment(instanceId: string): Promise<{ success: boolean; error?: string }>;
+  resetDeployment(
+    instanceId: string,
+    confirmation: string,
+  ): Promise<{ success: boolean; error?: string }>;
+  terminateDeployment(
+    instanceId: string,
+  ): Promise<{ success: boolean; error?: string }>;
   getDeploymentStatus(instanceId: string): Promise<DeploymentStatusResult>;
 }
 
@@ -240,7 +334,8 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
       // Rust owns the provisioning transaction. The older sequence of root
       // rotation, user creation, and driver-side database creation could leave
       // partial resources and is not the control-plane contract.
-      const activeUsername = params.username || `customer_${params.customerId.slice(-8)}`;
+      const activeUsername =
+        params.username || `customer_${params.customerId.slice(-8)}`;
       const activePassword = params.password || generateDatabasePassword(24);
       const provisioned = await client.provisionInstance({
         instanceId: status.instanceId || node.serverIdentity || 'primary',
@@ -251,15 +346,26 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         idempotencyKey: params.idempotencyKey,
       });
       const customerPassword = provisioned.generated_password || activePassword;
-      const effectiveUsername = provisioned.username || provisioned.connection?.username || activeUsername;
-      const databaseName = provisioned.database_name || provisioned.database || params.databaseName || 'default';
+      const effectiveUsername =
+        provisioned.username ||
+        provisioned.connection?.username ||
+        activeUsername;
+      const databaseName =
+        provisioned.database_name ||
+        provisioned.database ||
+        params.databaseName ||
+        'default';
       // The Rust contract advertises the usable endpoints explicitly. A bare
       // liorandb:// URI is LWP in driver v2, so the chosen transport must be
       // carried alongside the URI and passed explicitly at every connect call.
-      const selectedEndpoint = selectProvisioningDataEndpoint(provisioned.connection);
+      const selectedEndpoint = selectProvisioningDataEndpoint(
+        provisioned.connection,
+      );
       const transport = selectedEndpoint.transport;
       const endpoint = selectedEndpoint.endpoint;
-      const endpointUrl = new URL(endpoint.includes('://') ? endpoint : `http://${endpoint}`);
+      const endpointUrl = new URL(
+        endpoint.includes('://') ? endpoint : `http://${endpoint}`,
+      );
 
       // 4. Construct canonical native LioranDB connection URI
       const isTls = selectedEndpoint.tls;
@@ -267,7 +373,7 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         username: effectiveUsername,
         password: customerPassword,
         host: endpointUrl.hostname,
-        port: endpointUrl.port ? Number(endpointUrl.port) : (node.port || 27018),
+        port: endpointUrl.port ? Number(endpointUrl.port) : node.port || 27018,
         database: databaseName,
         scheme: isTls ? 'liorandb+https' : 'liorandb',
         tls: isTls,
@@ -279,7 +385,9 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         providerDatabaseId: provisioned.database_id,
         effectiveUsername,
         connectionHost: endpointUrl.hostname,
-        connectionPort: endpointUrl.port ? Number(endpointUrl.port) : (node.port || 27018),
+        connectionPort: endpointUrl.port
+          ? Number(endpointUrl.port)
+          : node.port || 27018,
         httpEndpoint: provisioned.connection?.http_endpoint,
         grpcEndpoint: provisioned.connection?.grpc_endpoint,
         transport,
@@ -293,7 +401,8 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         generatedPassword: customerPassword,
       };
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : 'Unknown provisioning error';
+      const errMsg =
+        err instanceof Error ? err.message : 'Unknown provisioning error';
       return {
         success: false,
         error: `Failed to provision on LioranDB Rust server: ${errMsg}`,
@@ -303,7 +412,8 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
 
   async rotateCredentials(instanceId: string): Promise<CredentialResult> {
     await connectToDatabase();
-    const instance = await ManagedDatabase.findById(instanceId).populate('hostingNodeId');
+    const instance =
+      await ManagedDatabase.findById(instanceId).populate('hostingNodeId');
     if (!instance) return { success: false, error: 'Instance not found' };
 
     const client = await LioranDBAdminClient.forInstanceAsync(instance);
@@ -337,12 +447,16 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
     } catch (err: unknown) {
       return {
         success: false,
-        error: err instanceof Error ? err.message : 'Credential rotation failed',
+        error:
+          err instanceof Error ? err.message : 'Credential rotation failed',
       };
     }
   }
 
-  async suspendDeployment(instanceId: string, reason?: string): Promise<{ success: boolean; error?: string }> {
+  async suspendDeployment(
+    instanceId: string,
+    reason?: string,
+  ): Promise<{ success: boolean; error?: string }> {
     await connectToDatabase();
     const instance = await ManagedDatabase.findById(instanceId);
     if (!instance) return { success: false, error: 'Instance not found' };
@@ -355,13 +469,15 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
 
     await BillingInterval.updateMany(
       { instanceId: instance._id, stoppedAt: { $exists: false } },
-      { $set: { stoppedAt: now } }
+      { $set: { stoppedAt: now } },
     );
 
     return { success: true };
   }
 
-  async resumeDeployment(instanceId: string): Promise<{ success: boolean; error?: string }> {
+  async resumeDeployment(
+    instanceId: string,
+  ): Promise<{ success: boolean; error?: string }> {
     await connectToDatabase();
     const instance = await ManagedDatabase.findById(instanceId);
     if (!instance) return { success: false, error: 'Instance not found' };
@@ -377,26 +493,38 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
       customerId: instance.customerId,
       startedAt: now,
       hourlyRatePaise: instance.hourlyRatePaise || 100,
-      backupMonthlyPaise: instance.backupEnabled ? (instance.backupMonthlyPaise || 20000) : 0,
+      backupMonthlyPaise: instance.backupEnabled
+        ? instance.backupMonthlyPaise || 20000
+        : 0,
       planId: instance.planId || 'dedicated',
     });
 
     return { success: true };
   }
 
-  async resetDeployment(instanceId: string, confirmation: string): Promise<{ success: boolean; error?: string }> {
+  async resetDeployment(
+    instanceId: string,
+    confirmation: string,
+  ): Promise<{ success: boolean; error?: string }> {
     await connectToDatabase();
-    const instance = await ManagedDatabase.findById(instanceId).populate('hostingNodeId');
+    const instance =
+      await ManagedDatabase.findById(instanceId).populate('hostingNodeId');
     if (!instance) return { success: false, error: 'Instance not found' };
     if (instance.type === 'shared' || instance.planId === 'free') {
-      return { success: false, error: 'Whole-server reset is disabled for shared hosting allocations.' };
+      return {
+        success: false,
+        error: 'Whole-server reset is disabled for shared hosting allocations.',
+      };
     }
 
     const client = await LioranDBAdminClient.forInstanceAsync(instance);
     try {
       const serverStatus = await client.getServerStatus();
-      const targetInstanceId = serverStatus.instanceId || `node-${instance._id}`;
-      const result = await client.resetInstance({ instanceId: targetInstanceId });
+      const targetInstanceId =
+        serverStatus.instanceId || `node-${instance._id}`;
+      const result = await client.resetInstance({
+        instanceId: targetInstanceId,
+      });
 
       // Re-key native URI with new bootstrap root password
       const isTls = instance.port === 443 || instance.port === 8443;
@@ -421,11 +549,16 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
 
       return { success: true };
     } catch (err: unknown) {
-      return { success: false, error: err instanceof Error ? err.message : 'Server reset failed' };
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Server reset failed',
+      };
     }
   }
 
-  async terminateDeployment(instanceId: string): Promise<{ success: boolean; error?: string }> {
+  async terminateDeployment(
+    instanceId: string,
+  ): Promise<{ success: boolean; error?: string }> {
     await connectToDatabase();
     const now = new Date();
 
@@ -433,29 +566,37 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
     let instance = await ManagedDatabase.findOneAndUpdate(
       {
         _id: instanceId,
-        status: { $nin: ['TERMINATING', 'VERIFYING', 'DELETING', 'TERMINATED'] },
+        status: {
+          $nin: ['TERMINATING', 'VERIFYING', 'DELETING', 'TERMINATED'],
+        },
       },
       {
         $set: {
           status: 'TERMINATING',
           billingStoppedAt: now,
-          ...( { backupStoppedAt: now } ),
+          ...{ backupStoppedAt: now },
         },
       },
-      { returnDocument: 'after' }
+      { returnDocument: 'after' },
     );
 
     if (!instance) {
-      const existing = (await ManagedDatabase.findById(instanceId)) || (await ManagedDatabase.findOne({ providerDeploymentId: instanceId }));
+      const existing =
+        (await ManagedDatabase.findById(instanceId)) ||
+        (await ManagedDatabase.findOne({ providerDeploymentId: instanceId }));
       if (!existing) return { success: false, error: 'Instance not found' };
       if (existing.status === 'TERMINATED') return { success: true };
       if (['TERMINATING', 'VERIFYING', 'DELETING'].includes(existing.status)) {
-        return { success: false, error: 'Instance termination is already in progress' };
+        return {
+          success: false,
+          error: 'Instance termination is already in progress',
+        };
       }
       instance = existing;
     }
 
-    const { logCleanupStage } = await import('../../integrations/liorandb-admin/client');
+    const { logCleanupStage } =
+      await import('../../integrations/liorandb-admin/client');
 
     logCleanupStage({
       stage: 'ACCESS_REVOCATION',
@@ -466,7 +607,7 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
     // 2. Stop active billing intervals
     await BillingInterval.updateMany(
       { instanceId: instance._id, endedAt: { $exists: false } },
-      { $set: { endedAt: now, stoppedAt: now } }
+      { $set: { endedAt: now, stoppedAt: now } },
     );
 
     // 3. Shared allocations are tenant resources, never whole-server resources.
@@ -476,44 +617,60 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
     const assignedNode = instance.hostingNodeId
       ? await HostingNode.findById(instance.hostingNodeId).lean<IHostingNode>()
       : null;
-    const isSharedAllocation = instance.type === 'shared' || instance.planId === 'free';
+    const isSharedAllocation =
+      instance.type === 'shared' || instance.planId === 'free';
     if (isSharedAllocation && assignedNode?.allocationMode !== 'SHARED') {
       instance.status = 'FAILED';
-      instance.adminNotes = 'Shared allocation mapping is incomplete; refusing deletion without a verified shared hosting node.';
+      instance.adminNotes =
+        'Shared allocation mapping is incomplete; refusing deletion without a verified shared hosting node.';
       await instance.save();
-      return { success: false, error: 'Shared allocation mapping is incomplete; deletion was stopped without touching the server.' };
+      return {
+        success: false,
+        error:
+          'Shared allocation mapping is incomplete; deletion was stopped without touching the server.',
+      };
     }
 
     if (assignedNode?.allocationMode === 'SHARED') {
       const sharedTenantId = getManagedSharedTenantId(instance);
       if (!sharedTenantId) {
         instance.status = 'FAILED';
-        instance.adminNotes = 'Shared tenant identity is missing; refusing deletion of the shared server.';
+        instance.adminNotes =
+          'Shared tenant identity is missing; refusing deletion of the shared server.';
         await instance.save();
-        return { success: false, error: 'Shared tenant identity is missing; deletion was stopped without touching the server.' };
+        return {
+          success: false,
+          error:
+            'Shared tenant identity is missing; deletion was stopped without touching the server.',
+        };
       }
-        try {
-          const sharedClient = LioranDBAdminClient.forNode(assignedNode);
-          const result = await sharedClient.deleteSharedTenant(sharedTenantId);
-          if (!result.deleted && !result.slot_released) {
-            throw new Error('Shared control plane did not confirm tenant deletion.');
-          }
-          instance.status = 'VERIFYING';
-          await instance.save();
-          instance.status = 'TERMINATED';
-          instance.terminatedAt = now;
-          await instance.save();
-          await releaseHostingNodeAssignment(
-            String(assignedNode._id),
-            instance._id.toString()
+      try {
+        const sharedClient = LioranDBAdminClient.forNode(assignedNode);
+        const result = await sharedClient.deleteSharedTenant(sharedTenantId);
+        if (!result.deleted && !result.slot_released) {
+          throw new Error(
+            'Shared control plane did not confirm tenant deletion.',
           );
-          return { success: true };
-        } catch (error) {
-          instance.status = 'FAILED';
-          instance.adminNotes = error instanceof Error ? error.message : 'Shared tenant deletion failed';
-          await instance.save();
-          return { success: false, error: instance.adminNotes };
         }
+        instance.status = 'VERIFYING';
+        await instance.save();
+        instance.status = 'TERMINATED';
+        instance.terminatedAt = now;
+        await instance.save();
+        await releaseHostingNodeAssignment(
+          String(assignedNode._id),
+          instance._id.toString(),
+        );
+        return { success: true };
+      } catch (error) {
+        instance.status = 'FAILED';
+        instance.adminNotes =
+          error instanceof Error
+            ? error.message
+            : 'Shared tenant deletion failed';
+        await instance.save();
+        return { success: false, error: instance.adminNotes };
+      }
     }
 
     // 4. Dedicated allocations may use the existing whole-node cleanup path.
@@ -530,7 +687,7 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
             lastCleanupAttemptAt: now,
           },
         },
-        { returnDocument: 'after' }
+        { returnDocument: 'after' },
       );
 
       if (node) {
@@ -552,12 +709,17 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
           });
 
           if (!purgeResult.success || !purgeResult.verifiedClean) {
-            throw new Error(`Server reset failed on termination: ${purgeResult.error || 'Check failed'}`);
+            throw new Error(
+              `Server reset failed on termination: ${purgeResult.error || 'Check failed'}`,
+            );
           }
 
           // Successful cleanup: clear the allocation reservation and reset the
           // dedicated node counters atomically before marking it available.
-          await clearHostingNodeAssignment(node._id.toString(), instance._id.toString());
+          await clearHostingNodeAssignment(
+            node._id.toString(),
+            instance._id.toString(),
+          );
           await HostingNode.findByIdAndUpdate(node._id, {
             $set: {
               status: 'AVAILABLE',
@@ -567,7 +729,9 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
               pendingReservations: 0,
               lastResetAt: now,
               lastCleanCheckAt: now,
-              ...(purgeResult.resetCompletedAt ? { lastCredentialRotationAt: now } : {}),
+              ...(purgeResult.resetCompletedAt
+                ? { lastCredentialRotationAt: now }
+                : {}),
               adminNotes: `Purged and reset on ${now.toISOString()}. Pre-mem: ${purgeResult.preResetMemoryBytes || 'N/A'}, Post-mem: ${purgeResult.postResetMemoryBytes || 'N/A'}`,
             },
             $unset: {
@@ -578,7 +742,9 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
               quarantineCode: 1,
               cleanupFailureReason: 1,
             },
-            $pull: { allocationReservations: { instanceId: instance._id.toString() } },
+            $pull: {
+              allocationReservations: { instanceId: instance._id.toString() },
+            },
           });
 
           instance.status = 'VERIFYING';
@@ -597,8 +763,11 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
 
           return { success: true };
         } catch (err: unknown) {
-          const errMsg = err instanceof Error ? err.message : 'Unknown termination error';
-          console.error(`[Provisioning] CRITICAL: Failed to clean and verify node ${node.name || node._id} on termination: ${errMsg}`);
+          const errMsg =
+            err instanceof Error ? err.message : 'Unknown termination error';
+          console.error(
+            `[Provisioning] CRITICAL: Failed to clean and verify node ${node.name || node._id} on termination: ${errMsg}`,
+          );
 
           // Quarantine dirty node to prevent other customers from receiving it
           node.status = 'QUARANTINED';
@@ -637,21 +806,32 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
     return { success: true };
   }
 
-  async getDeploymentStatus(instanceId: string): Promise<DeploymentStatusResult> {
+  async getDeploymentStatus(
+    instanceId: string,
+  ): Promise<DeploymentStatusResult> {
     await connectToDatabase();
-    const instance = await ManagedDatabase.findById(instanceId).populate('hostingNodeId');
+    const instance =
+      await ManagedDatabase.findById(instanceId).populate('hostingNodeId');
     if (!instance) return { status: 'UNKNOWN', error: 'Instance not found' };
 
     try {
       const client = await LioranDBAdminClient.forInstanceAsync(instance);
       const status = await client.getServerStatus();
       return {
-        status: status.status === 'HEALTHY' ? 'ACTIVE' : status.status === 'MAINTENANCE' ? 'SUSPENDED' : 'FAILED',
+        status:
+          status.status === 'HEALTHY'
+            ? 'ACTIVE'
+            : status.status === 'MAINTENANCE'
+              ? 'SUSPENDED'
+              : 'FAILED',
         version: status.version,
         uptimeSeconds: status.uptimeSeconds,
       };
     } catch (err: unknown) {
-      return { status: 'UNKNOWN', error: err instanceof Error ? err.message : 'Server unreachable' };
+      return {
+        status: 'UNKNOWN',
+        error: err instanceof Error ? err.message : 'Server unreachable',
+      };
     }
   }
 }
@@ -660,15 +840,18 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
  * Mock Provider for testing environments only
  */
 export class MockProvisioningProvider implements LioranProvisioningProvider {
-  public instances = new Map<string, {
-    databaseCount: number;
-    collectionCount: number;
-    documentCount: number;
-    userCount: number;
-    memoryBytesUsed: number;
-    isQuarantined?: boolean;
-    status: 'ACTIVE' | 'SUSPENDED' | 'DELETING' | 'TERMINATED' | 'FAILED';
-  }>();
+  public instances = new Map<
+    string,
+    {
+      databaseCount: number;
+      collectionCount: number;
+      documentCount: number;
+      userCount: number;
+      memoryBytesUsed: number;
+      isQuarantined?: boolean;
+      status: 'ACTIVE' | 'SUSPENDED' | 'DELETING' | 'TERMINATED' | 'FAILED';
+    }
+  >();
 
   async createDeployment(params: DeploymentParams): Promise<DeploymentResult> {
     const password = params.password || 'mock_secret_pass_123';
@@ -699,13 +882,18 @@ export class MockProvisioningProvider implements LioranProvisioningProvider {
     };
   }
 
-  async suspendDeployment(providerDeploymentId: string, _reason?: string): Promise<{ success: boolean }> {
+  async suspendDeployment(
+    providerDeploymentId: string,
+    _reason?: string,
+  ): Promise<{ success: boolean }> {
     const inst = this.instances.get(providerDeploymentId);
     if (inst) inst.status = 'SUSPENDED';
     return { success: true };
   }
 
-  async resumeDeployment(providerDeploymentId: string): Promise<{ success: boolean }> {
+  async resumeDeployment(
+    providerDeploymentId: string,
+  ): Promise<{ success: boolean }> {
     const inst = this.instances.get(providerDeploymentId);
     if (inst) inst.status = 'ACTIVE';
     return { success: true };
@@ -715,7 +903,10 @@ export class MockProvisioningProvider implements LioranProvisioningProvider {
     return { success: true, temporaryPassword: 'mock_new_password_456' };
   }
 
-  async resetDeployment(instanceId: string, _confirmation?: string): Promise<{ success: boolean }> {
+  async resetDeployment(
+    instanceId: string,
+    _confirmation?: string,
+  ): Promise<{ success: boolean }> {
     const inst = this.instances.get(instanceId);
     if (inst) {
       inst.databaseCount = 0;
@@ -727,11 +918,16 @@ export class MockProvisioningProvider implements LioranProvisioningProvider {
     return { success: true };
   }
 
-  async terminateDeployment(instanceId: string): Promise<{ success: boolean; error?: string }> {
+  async terminateDeployment(
+    instanceId: string,
+  ): Promise<{ success: boolean; error?: string }> {
     const inst = this.instances.get(instanceId);
     if (inst) {
       if (inst.isQuarantined) {
-        return { success: false, error: 'Instance failed cleanup and has been quarantined' };
+        return {
+          success: false,
+          error: 'Instance failed cleanup and has been quarantined',
+        };
       }
       inst.status = 'TERMINATED';
       inst.databaseCount = 0;
@@ -743,10 +939,17 @@ export class MockProvisioningProvider implements LioranProvisioningProvider {
     return { success: true };
   }
 
-  async getDeploymentStatus(instanceId: string): Promise<DeploymentStatusResult> {
+  async getDeploymentStatus(
+    instanceId: string,
+  ): Promise<DeploymentStatusResult> {
     const inst = this.instances.get(instanceId);
     return {
-      status: inst?.status === 'SUSPENDED' ? 'SUSPENDED' : inst?.status === 'FAILED' ? 'FAILED' : 'ACTIVE',
+      status:
+        inst?.status === 'SUSPENDED'
+          ? 'SUSPENDED'
+          : inst?.status === 'FAILED'
+            ? 'FAILED'
+            : 'ACTIVE',
       version: '2.4.1-mock',
       uptimeSeconds: 3600,
     };
@@ -761,13 +964,16 @@ export function getProvisioningProvider(): LioranProvisioningProvider {
   return new RealLioranDBProvisioningProvider();
 }
 
-export const provisioningProvider: LioranProvisioningProvider = new Proxy({} as LioranProvisioningProvider, {
-  get(_target, prop: keyof LioranProvisioningProvider) {
-    const provider = getProvisioningProvider();
-    const val = provider[prop];
-    return typeof val === 'function' ? val.bind(provider) : val;
+export const provisioningProvider: LioranProvisioningProvider = new Proxy(
+  {} as LioranProvisioningProvider,
+  {
+    get(_target, prop: keyof LioranProvisioningProvider) {
+      const provider = getProvisioningProvider();
+      const val = provider[prop];
+      return typeof val === 'function' ? val.bind(provider) : val;
+    },
   },
-});
+);
 
 export interface AllocateAndProvisionParams {
   customerId: string | any;
@@ -807,19 +1013,23 @@ async function autoRecoverQuarantinedDedicatedNode(): Promise<boolean> {
   const candidates = await HostingNode.find({
     status: 'QUARANTINED',
     allocationMode: { $ne: 'SHARED' },
-  }).sort({ isDefault: -1, createdAt: 1 }).lean<IHostingNode[]>();
+  })
+    .sort({ isDefault: -1, createdAt: 1 })
+    .lean<IHostingNode[]>();
 
   for (const candidate of candidates) {
     const blockingInstance = await ManagedDatabase.findOne({
       hostingNodeId: candidate._id,
       status: { $in: AUTO_RECOVERY_BLOCKING_STATUSES },
-    }).select('_id status').lean();
+    })
+      .select('_id status')
+      .lean();
     if (blockingInstance) continue;
 
     const lockedNode = await HostingNode.findOneAndUpdate(
       { _id: candidate._id, status: 'QUARANTINED' },
       { $set: { status: 'RESETTING', lastCleanupAttemptAt: new Date() } },
-      { returnDocument: 'after' }
+      { returnDocument: 'after' },
     );
     if (!lockedNode) continue;
 
@@ -844,11 +1054,16 @@ async function autoRecoverQuarantinedDedicatedNode(): Promise<boolean> {
             allocationReservations: [],
             quarantineCode: 'RESET_FAILED',
             quarantineReason: `${lockedNode.name} unavailable: reset required.`,
-            cleanupFailureReason: purgeResult.error || 'Automatic reset failed.',
+            cleanupFailureReason:
+              purgeResult.error || 'Automatic reset failed.',
           },
-          $unset: { currentAllocationId: 1, allocationExpiresAt: 1, assignedInstanceId: 1 },
+          $unset: {
+            currentAllocationId: 1,
+            allocationExpiresAt: 1,
+            assignedInstanceId: 1,
+          },
           $inc: { allocationRevision: 1 },
-        }
+        },
       );
       continue;
     }
@@ -866,7 +1081,9 @@ async function autoRecoverQuarantinedDedicatedNode(): Promise<boolean> {
           allocationReservations: [],
           lastResetAt: now,
           lastHealthCheckAt: now,
-          ...(purgeResult.resetCompletedAt ? { lastCredentialRotationAt: now } : {}),
+          ...(purgeResult.resetCompletedAt
+            ? { lastCredentialRotationAt: now }
+            : {}),
         },
         $unset: {
           currentAllocationId: 1,
@@ -877,7 +1094,7 @@ async function autoRecoverQuarantinedDedicatedNode(): Promise<boolean> {
           cleanupFailureReason: 1,
         },
         $inc: { allocationRevision: 1 },
-      }
+      },
     );
 
     await ManagedDatabase.updateMany(
@@ -886,10 +1103,11 @@ async function autoRecoverQuarantinedDedicatedNode(): Promise<boolean> {
         $set: {
           status: 'TERMINATED',
           terminatedAt: now,
-          terminationReason: 'Automatically cleaned before retrying node allocation',
+          terminationReason:
+            'Automatically cleaned before retrying node allocation',
         },
         $unset: { hostingNodeId: 1 },
-      }
+      },
     );
 
     return true;
@@ -913,12 +1131,16 @@ async function autoRecoverQuarantinedDedicatedNode(): Promise<boolean> {
  *   9. Concurrency-safe compensation on failure (release clean nodes, quarantine mutated nodes).
  */
 export async function allocateAndProvisionInstance(
-  params: AllocateAndProvisionParams
+  params: AllocateAndProvisionParams,
 ): Promise<AllocateAndProvisionResult> {
   await connectToDatabase();
 
   const operationId = `prov_${Date.now()}_${generateSecureToken(6)}`;
-  provisioningLog(operationId, 'REQUESTED', { instanceId: params.name, customerId: String(params.customerId), planId: params.planId });
+  provisioningLog(operationId, 'REQUESTED', {
+    instanceId: params.name,
+    customerId: String(params.customerId),
+    planId: params.planId,
+  });
 
   const now = new Date();
 
@@ -935,7 +1157,8 @@ export async function allocateAndProvisionInstance(
   // Use a stable key for the logical create request. This prevents duplicate
   // POSTs (double-clicks, browser retries, or gateway retries) from creating
   // a second reservation for the same customer/name pair.
-  const allocationRequestKey = params.idempotencyKey?.trim() ||
+  const allocationRequestKey =
+    params.idempotencyKey?.trim() ||
     `database:${params.customerId.toString()}:${cleanName}:${plan.id}`;
 
   // Step 1: Atomic conditional claim (CAS) on an allocatable node
@@ -948,7 +1171,11 @@ export async function allocateAndProvisionInstance(
     idempotencyKey: allocationRequestKey,
   });
 
-  if (!reservation && !params.nodeId && await autoRecoverQuarantinedDedicatedNode()) {
+  if (
+    !reservation &&
+    !params.nodeId &&
+    (await autoRecoverQuarantinedDedicatedNode())
+  ) {
     reservation = await reserveHostingNodeSlot({
       allocationMode: 'DEDICATED',
       customerId: params.customerId.toString(),
@@ -960,12 +1187,15 @@ export async function allocateAndProvisionInstance(
 
   if (!reservation || !reservedNode) {
     throw new Error(
-      'No dedicated database hosting servers are currently available. Please email support@liorandb.com for this query.'
+      'No dedicated database hosting servers are currently available. Please email support@liorandb.com for this query.',
     );
   }
 
   const allocationToken = reservation.reservation.token;
-  provisioningLog(operationId, 'RESERVED', { nodeId: reservedNode._id.toString(), nodeName: reservedNode.name });
+  provisioningLog(operationId, 'RESERVED', {
+    nodeId: reservedNode._id.toString(),
+    nodeName: reservedNode.name,
+  });
 
   // A reused reservation belongs to another request already provisioning this
   // logical database. Never create a second ManagedDatabase against it.
@@ -974,22 +1204,28 @@ export async function allocateAndProvisionInstance(
       allocationToken,
       customerId: params.customerId,
       name: cleanName,
-    }).select('_id status').lean();
+    })
+      .select('_id status')
+      .lean();
     if (existingInstance) {
       throw new Error(
-        existingInstance.status === 'PROVISIONING' || existingInstance.status === 'PENDING'
+        existingInstance.status === 'PROVISIONING' ||
+          existingInstance.status === 'PENDING'
           ? 'Database provisioning is already in progress for this name. Please refresh shortly.'
-          : 'A database with this name is already being fulfilled. Please refresh your database list.'
+          : 'A database with this name is already being fulfilled. Please refresh your database list.',
       );
     }
-    throw new Error('Database provisioning is already in progress for this name. Please refresh shortly.');
+    throw new Error(
+      'Database provisioning is already in progress for this name. Please refresh shortly.',
+    );
   }
 
   // Step 2: Create ManagedDatabase record linked to this allocation
   const masterUsername = reservedNode.defaultRootUsername || 'admin';
   let masterPassword = params.initialPassword || generateDatabasePassword(24);
   const controlPlaneEndpoint = resolveControlPlaneEndpoint(reservedNode);
-  const hourlyRatePaise = plan.hourlyRatePaise || (params.planId === 'shared' ? 100 : 800);
+  const hourlyRatePaise =
+    plan.hourlyRatePaise || (params.planId === 'shared' ? 100 : 800);
   const backupMonthlyPaise = params.backupEnabled ? BACKUP_MONTHLY_PAISE : 0;
 
   let instance: IManagedDatabase;
@@ -1030,10 +1266,17 @@ export async function allocateAndProvisionInstance(
 
     // Link the durable reservation to the ManagedDatabase without replacing
     // the shared allocation registry.
-    await bindHostingReservationToInstance(reservedNode._id.toString(), allocationToken, instance._id.toString());
+    await bindHostingReservationToInstance(
+      reservedNode._id.toString(),
+      allocationToken,
+      instance._id.toString(),
+    );
   } catch (dbErr: unknown) {
     // Release node reservation back to AVAILABLE if instance creation failed before any Rust call
-    await releaseHostingNodeReservation(reservedNode._id.toString(), allocationToken);
+    await releaseHostingNodeReservation(
+      reservedNode._id.toString(),
+      allocationToken,
+    );
     await HostingNode.findOneAndUpdate(
       { _id: reservedNode._id },
       {
@@ -1046,7 +1289,7 @@ export async function allocateAndProvisionInstance(
           allocationExpiresAt: 1,
           assignedInstanceId: 1,
         },
-      }
+      },
     );
     throw dbErr;
   }
@@ -1076,7 +1319,7 @@ export async function allocateAndProvisionInstance(
             quarantineCode: 1,
             cleanupFailureReason: 1,
           },
-        }
+        },
       );
 
       instance.status = 'FAILED';
@@ -1091,7 +1334,8 @@ export async function allocateAndProvisionInstance(
     if (
       reservedNode.serverIdentity &&
       serverStatus.instanceId &&
-      reservedNode.serverIdentity.toLowerCase() !== serverStatus.instanceId.toLowerCase()
+      reservedNode.serverIdentity.toLowerCase() !==
+        serverStatus.instanceId.toLowerCase()
     ) {
       const identityMismatchReason = `${reservedNode.name} unavailable: server identity mismatch (expected '${reservedNode.serverIdentity}', received '${serverStatus.instanceId}')`;
 
@@ -1110,7 +1354,7 @@ export async function allocateAndProvisionInstance(
             quarantineCode: 1,
             cleanupFailureReason: 1,
           },
-        }
+        },
       );
 
       instance.status = 'FAILED';
@@ -1130,12 +1374,18 @@ export async function allocateAndProvisionInstance(
       $set: {
         healthStatus: 'HEALTHY',
         lastHealthCheckAt: new Date(),
-        ...(serverStatus.instanceId ? { serverIdentity: serverStatus.instanceId } : {}),
+        ...(serverStatus.instanceId
+          ? { serverIdentity: serverStatus.instanceId }
+          : {}),
       },
     });
   } catch (preCheckErr: unknown) {
-    const preCheckMsg = preCheckErr instanceof Error ? preCheckErr.message : String(preCheckErr);
-    await releaseHostingNodeReservation(reservedNode._id.toString(), allocationToken);
+    const preCheckMsg =
+      preCheckErr instanceof Error ? preCheckErr.message : String(preCheckErr);
+    await releaseHostingNodeReservation(
+      reservedNode._id.toString(),
+      allocationToken,
+    );
     await HostingNode.findOneAndUpdate(
       { _id: reservedNode._id },
       {
@@ -1151,7 +1401,7 @@ export async function allocateAndProvisionInstance(
           quarantineCode: 1,
           cleanupFailureReason: 1,
         },
-      }
+      },
     );
     instance.status = 'FAILED';
     instance.provisioningStage = 'PRE_CHECK_FAILED';
@@ -1166,12 +1416,17 @@ export async function allocateAndProvisionInstance(
   // says the node is clean or a prior termination was interrupted.
   try {
     const resetResult = await client.resetInstance({
-      instanceId: serverStatus.instanceId || reservedNode.serverIdentity || 'primary',
+      instanceId:
+        serverStatus.instanceId || reservedNode.serverIdentity || 'primary',
       confirmation: 'RESET_INSTANCE',
     });
 
-    const isResetConfirmed = [resetResult.state, resetResult.status]
-      .some((value) => ['READY', 'ACTIVE', 'OK', 'HEALTHY', 'RESET', 'RESTARTED'].includes(String(value).toUpperCase()));
+    const isResetConfirmed = [resetResult.state, resetResult.status].some(
+      (value) =>
+        ['READY', 'ACTIVE', 'OK', 'HEALTHY', 'RESET', 'RESTARTED'].includes(
+          String(value).toUpperCase(),
+        ),
+    );
 
     if (!isResetConfirmed) {
       throw new Error(`${reservedNode.name} unavailable: reset required.`);
@@ -1190,12 +1445,21 @@ export async function allocateAndProvisionInstance(
           ? encrypt(resetResult.newGeneratedRootPassword)
           : reservedNode.encryptedDefaultRootPassword,
       },
-      $unset: { requiresReset: 1, quarantineReason: 1, quarantineCode: 1, cleanupFailureReason: 1 },
+      $unset: {
+        requiresReset: 1,
+        quarantineReason: 1,
+        quarantineCode: 1,
+        cleanupFailureReason: 1,
+      },
     });
   } catch (resetErr: unknown) {
-    const resetMsg = resetErr instanceof Error ? resetErr.message : String(resetErr);
+    const resetMsg =
+      resetErr instanceof Error ? resetErr.message : String(resetErr);
     const conciseQuarantineMsg = `${reservedNode.name} unavailable: reset required.`;
-    await releaseHostingNodeReservation(reservedNode._id.toString(), allocationToken);
+    await releaseHostingNodeReservation(
+      reservedNode._id.toString(),
+      allocationToken,
+    );
     await HostingNode.findOneAndUpdate(
       { _id: reservedNode._id },
       {
@@ -1211,7 +1475,7 @@ export async function allocateAndProvisionInstance(
           allocationExpiresAt: 1,
           assignedInstanceId: 1,
         },
-      }
+      },
     );
     instance.status = 'FAILED';
     instance.provisioningStage = 'RESET_FAILED';
@@ -1222,7 +1486,10 @@ export async function allocateAndProvisionInstance(
 
   instance.provisioningStage = 'MUTATING_RUST';
   await instance.save();
-  provisioningLog(operationId, 'MUTATING_RUST', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString() });
+  provisioningLog(operationId, 'MUTATING_RUST', {
+    instanceId: instance._id.toString(),
+    nodeId: reservedNode._id.toString(),
+  });
 
   // Step 5: Execute Rust Control Plane Mutations
   let deploymentResult: DeploymentResult;
@@ -1243,18 +1510,42 @@ export async function allocateAndProvisionInstance(
     });
 
     if (!deploymentResult.success || !deploymentResult.nativeConnectionUri) {
-      throw new Error(deploymentResult.error || 'Failed to complete deployment on Rust control plane');
+      throw new Error(
+        deploymentResult.error ||
+          'Failed to complete deployment on Rust control plane',
+      );
     }
   } catch (mutationErr: unknown) {
-    const mutMsg = mutationErr instanceof Error ? mutationErr.message : String(mutationErr);
-    provisioningLog(operationId, 'MUTATION_FAILED', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString(), failureReason: mutMsg });
+    const mutMsg =
+      mutationErr instanceof Error ? mutationErr.message : String(mutationErr);
+    provisioningLog(operationId, 'MUTATION_FAILED', {
+      instanceId: instance._id.toString(),
+      nodeId: reservedNode._id.toString(),
+      failureReason: mutMsg,
+    });
 
     const conciseQuarantineMsg = `${reservedNode.name} unavailable: reset required.`;
 
-    const rollback = await client.purgeAndResetTenant({ instanceId: reservedNode.serverIdentity || 'primary', expectedInstanceName: reservedNode.name, nodeId: reservedNode._id.toString() }).catch((error) => ({ success: false, error: error instanceof Error ? error.message : String(error) }));
-    provisioningLog(operationId, 'ROLLBACK', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString(), rollbackResult: rollback });
+    const rollback = await client
+      .purgeAndResetTenant({
+        instanceId: reservedNode.serverIdentity || 'primary',
+        expectedInstanceName: reservedNode.name,
+        nodeId: reservedNode._id.toString(),
+      })
+      .catch((error) => ({
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    provisioningLog(operationId, 'ROLLBACK', {
+      instanceId: instance._id.toString(),
+      nodeId: reservedNode._id.toString(),
+      rollbackResult: rollback,
+    });
 
-    await releaseHostingNodeReservation(reservedNode._id.toString(), allocationToken);
+    await releaseHostingNodeReservation(
+      reservedNode._id.toString(),
+      allocationToken,
+    );
     await HostingNode.findOneAndUpdate(
       { _id: reservedNode._id },
       {
@@ -1271,85 +1562,95 @@ export async function allocateAndProvisionInstance(
           allocationExpiresAt: 1,
           assignedInstanceId: 1,
         },
-      }
+      },
     );
     if (rollback.success) {
-      await HostingNode.findOneAndUpdate({ _id: reservedNode._id }, { $set: { status: 'AVAILABLE', healthStatus: 'HEALTHY', cleanStatus: 'CLEAN', currentAssignedCount: 0, pendingReservations: 0, capacityRemaining: getNodeMaxCapacity(reservedNode) }, $unset: { quarantineReason: 1, quarantineCode: 1, cleanupFailureReason: 1, currentAllocationId: 1, allocationExpiresAt: 1, assignedInstanceId: 1 } });
+      await HostingNode.findOneAndUpdate(
+        { _id: reservedNode._id },
+        {
+          $set: {
+            status: 'AVAILABLE',
+            healthStatus: 'HEALTHY',
+            cleanStatus: 'CLEAN',
+            currentAssignedCount: 0,
+            pendingReservations: 0,
+            capacityRemaining: getNodeMaxCapacity(reservedNode),
+          },
+          $unset: {
+            quarantineReason: 1,
+            quarantineCode: 1,
+            cleanupFailureReason: 1,
+            currentAllocationId: 1,
+            allocationExpiresAt: 1,
+            assignedInstanceId: 1,
+          },
+        },
+      );
     }
 
     instance.status = 'FAILED';
     instance.provisioningStage = 'MUTATION_FAILED';
-    instance.lastProvisioningError = rollback.success ? mutMsg : conciseQuarantineMsg;
+    instance.lastProvisioningError = rollback.success
+      ? mutMsg
+      : conciseQuarantineMsg;
     instance.adminNotes = `Provisioning mutation failed: ${mutMsg}`;
     await instance.save();
 
-    throw new Error(rollback.success ? 'Database provisioning failed and was safely rolled back. Please try again.' : conciseQuarantineMsg);
+    throw new Error(
+      rollback.success
+        ? 'Database provisioning failed and was safely rolled back. Please try again.'
+        : conciseQuarantineMsg,
+    );
   }
 
   // Step 6: Verify client connectivity and logical database accessibility
   const isMockProvider = process.env.LIORANDB_MOCK_DRIVER === 'true';
-  const isConnexusInternal =
-    targetDbName === 'lcs' ||
-    cleanName.includes('connexus') ||
-    plan.id === 'connexus_internal';
-
   if (!isMockProvider) {
-    let readinessResponse: ReadinessResponseDiagnostics | undefined;
     try {
-      const { LioranDBClient } = await import('@liorandb/driver');
-      const testClient = new LioranDBClient(deploymentResult.nativeConnectionUri, {
-        transport: deploymentResult.transport || 'grpc',
-        tls: deploymentResult.tls,
-        allowHttpFallback: false,
-        timeoutMS: 10000,
-        connectTimeoutMS: 5000,
-        requestTimeoutMS: 10000,
-        maxRetries: 2,
-      });
-      testClient.setResponseObserver((diagnostics) => {
-        readinessResponse = {
-          transport: diagnostics.transport,
-          operation: diagnostics.operation,
-          ok: diagnostics.ok,
-          httpStatus: diagnostics.httpStatus,
-          requestId: diagnostics.requestId,
-          contentType: diagnostics.headers.get('content-type') || undefined,
-          contentLength: diagnostics.headers.get('content-length') || undefined,
-        };
-      });
-      await testClient.connect();
-
-      try {
-        if (!testClient.isConnected()) {
-          throw new Error('Connection established but client is not in connected state.');
-        }
-
-        const customerDb = testClient.db(targetDbName);
-        await customerDb.listCollections();
-
-        if (isConnexusInternal) {
-          const { initConnexusCollectionsAndIndexes } = await import('../../database');
-          await initConnexusCollectionsAndIndexes(customerDb);
-        }
-      } finally {
-        await testClient.close().catch(() => {});
-      }
-    } catch (readinessErr: unknown) {
-      const readMsg = readinessErr instanceof Error ? readinessErr.message : String(readinessErr);
-      logReadinessFailureDiagnostics({
-        endpoint: deploymentResult.grpcEndpoint || deploymentResult.httpEndpoint || deploymentResult.connectionHost || 'unknown',
+      await LioranDBAdminClient.forNode(reservedNode).verifyCustomerReadiness({
         database: targetDbName,
-        selectedTransport: deploymentResult.transport || 'grpc',
-        tls: deploymentResult.tls === true,
+        username: deploymentResult.effectiveUsername || masterUsername,
+        password:
+          deploymentResult.generatedPassword || params.initialPassword || '',
+      });
+    } catch (readinessErr: unknown) {
+      const readMsg =
+        readinessErr instanceof Error
+          ? readinessErr.message
+          : String(readinessErr);
+      logReadinessFailureDiagnostics({
+        endpoint: resolveControlPlaneEndpoint(reservedNode),
+        database: targetDbName,
+        selectedTransport: 'http',
+        tls: true,
         error: readinessErr,
-        response: readinessResponse,
       });
       const failReason = `${reservedNode.name} unavailable: reset required.`;
-      provisioningLog(operationId, 'READINESS_FAILED', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString(), failureReason: readMsg });
-      const rollback = await client.purgeAndResetTenant({ instanceId: reservedNode.serverIdentity || 'primary', expectedInstanceName: reservedNode.name, nodeId: reservedNode._id.toString() }).catch((error) => ({ success: false, error: error instanceof Error ? error.message : String(error) }));
-      provisioningLog(operationId, 'ROLLBACK', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString(), rollbackResult: rollback });
+      provisioningLog(operationId, 'READINESS_FAILED', {
+        instanceId: instance._id.toString(),
+        nodeId: reservedNode._id.toString(),
+        failureReason: readMsg,
+      });
+      const rollback = await client
+        .purgeAndResetTenant({
+          instanceId: reservedNode.serverIdentity || 'primary',
+          expectedInstanceName: reservedNode.name,
+          nodeId: reservedNode._id.toString(),
+        })
+        .catch((error) => ({
+          success: false,
+          error: error instanceof Error ? error.message : String(error),
+        }));
+      provisioningLog(operationId, 'ROLLBACK', {
+        instanceId: instance._id.toString(),
+        nodeId: reservedNode._id.toString(),
+        rollbackResult: rollback,
+      });
 
-      await releaseHostingNodeReservation(reservedNode._id.toString(), allocationToken);
+      await releaseHostingNodeReservation(
+        reservedNode._id.toString(),
+        allocationToken,
+      );
       await HostingNode.findOneAndUpdate(
         { _id: reservedNode._id },
         {
@@ -1366,10 +1667,30 @@ export async function allocateAndProvisionInstance(
             allocationExpiresAt: 1,
             assignedInstanceId: 1,
           },
-        }
+        },
       );
       if (rollback.success) {
-        await HostingNode.findOneAndUpdate({ _id: reservedNode._id }, { $set: { status: 'AVAILABLE', healthStatus: 'HEALTHY', cleanStatus: 'CLEAN', currentAssignedCount: 0, pendingReservations: 0, capacityRemaining: getNodeMaxCapacity(reservedNode) }, $unset: { quarantineReason: 1, quarantineCode: 1, cleanupFailureReason: 1, currentAllocationId: 1, allocationExpiresAt: 1, assignedInstanceId: 1 } });
+        await HostingNode.findOneAndUpdate(
+          { _id: reservedNode._id },
+          {
+            $set: {
+              status: 'AVAILABLE',
+              healthStatus: 'HEALTHY',
+              cleanStatus: 'CLEAN',
+              currentAssignedCount: 0,
+              pendingReservations: 0,
+              capacityRemaining: getNodeMaxCapacity(reservedNode),
+            },
+            $unset: {
+              quarantineReason: 1,
+              quarantineCode: 1,
+              cleanupFailureReason: 1,
+              currentAllocationId: 1,
+              allocationExpiresAt: 1,
+              assignedInstanceId: 1,
+            },
+          },
+        );
       }
 
       instance.status = 'FAILED';
@@ -1378,23 +1699,37 @@ export async function allocateAndProvisionInstance(
       instance.adminNotes = failReason;
       await instance.save();
 
-      throw new Error(rollback.success ? 'Database connectivity verification failed and was safely rolled back. Please try again.' : failReason);
+      throw new Error(
+        rollback.success
+          ? 'Database connectivity verification failed and was safely rolled back. Please try again.'
+          : failReason,
+      );
     }
   }
 
   // Step 7: Atomically commit customer allocation (ACTIVE & ASSIGNED)
   const finalNow = new Date();
-  const effectivePassword = deploymentResult.generatedPassword || masterPassword;
+  const effectivePassword =
+    deploymentResult.generatedPassword || masterPassword;
 
-  instance.encryptedConnectionUri = encrypt(deploymentResult.nativeConnectionUri);
+  instance.encryptedConnectionUri = encrypt(
+    deploymentResult.nativeConnectionUri,
+  );
   instance.encryptedControlPlaneCredential = encrypt(effectivePassword);
   instance.username = deploymentResult.effectiveUsername || instance.username;
-  instance.rootUsername = deploymentResult.effectiveUsername || instance.rootUsername;
+  instance.rootUsername =
+    deploymentResult.effectiveUsername || instance.rootUsername;
   instance.providerDatabaseId = deploymentResult.providerDatabaseId;
   instance.host = deploymentResult.connectionHost || instance.host;
   instance.port = deploymentResult.connectionPort || instance.port;
   instance.grpcUrl = deploymentResult.grpcEndpoint || instance.grpcUrl;
-  instance.grpcPort = deploymentResult.grpcEndpoint ? Number(new URL(`http://${deploymentResult.grpcEndpoint}`).port || instance.grpcPort || 27019) : instance.grpcPort;
+  instance.grpcPort = deploymentResult.grpcEndpoint
+    ? Number(
+        new URL(`http://${deploymentResult.grpcEndpoint}`).port ||
+          instance.grpcPort ||
+          27019,
+      )
+    : instance.grpcPort;
   instance.status = 'ACTIVE';
   instance.provisioningStage = 'COMPLETED';
   instance.provisionedAt = finalNow;
@@ -1408,7 +1743,8 @@ export async function allocateAndProvisionInstance(
   // paid Shared plan provisioned on the available dedicated-host pipeline
   // must use dedicated cleanup/user-management behavior until paid shared
   // tenant creation is exposed by the Rust control plane.
-  instance.type = reservedNode.allocationMode === 'SHARED' ? 'shared' : 'dedicated';
+  instance.type =
+    reservedNode.allocationMode === 'SHARED' ? 'shared' : 'dedicated';
   instance.lastCredentialRotationAt = finalNow;
   instance.rootRotatedAt = finalNow;
   if (instance.backupEnabled) {
@@ -1427,14 +1763,20 @@ export async function allocateAndProvisionInstance(
       },
     ];
   } else {
-    const adminUser = instance.databaseUsers.find((u) => u.username === masterUsername);
+    const adminUser = instance.databaseUsers.find(
+      (u) => u.username === masterUsername,
+    );
     if (adminUser) {
       adminUser.encryptedPassword = updatedAdminPasswordEncrypted;
     }
   }
 
   await instance.save();
-  provisioningLog(operationId, 'ACTIVE', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString(), deploymentType: instance.type });
+  provisioningLog(operationId, 'ACTIVE', {
+    instanceId: instance._id.toString(),
+    nodeId: reservedNode._id.toString(),
+    deploymentType: instance.type,
+  });
 
   await finalizeHostingNodeSlot({
     nodeId: reservedNode._id.toString(),
@@ -1444,7 +1786,7 @@ export async function allocateAndProvisionInstance(
   });
   await HostingNode.updateOne(
     { _id: reservedNode._id },
-    { $set: { healthStatus: 'HEALTHY', lastCredentialRotationAt: finalNow } }
+    { $set: { healthStatus: 'HEALTHY', lastCredentialRotationAt: finalNow } },
   );
   const updatedNode = await HostingNode.findById(reservedNode._id);
 
@@ -1477,10 +1819,17 @@ export async function allocateAndProvisionInstance(
  */
 export async function provisionInstance(
   instanceOrId: string | IManagedDatabase,
-  optionsOrEmail?: string | { customerEmail?: string; initialPassword?: string }
+  optionsOrEmail?:
+    string | { customerEmail?: string; initialPassword?: string },
 ): Promise<IManagedDatabase> {
-  const customerEmail = typeof optionsOrEmail === 'string' ? optionsOrEmail : optionsOrEmail?.customerEmail;
-  const initialPassword = typeof optionsOrEmail === 'object' ? optionsOrEmail?.initialPassword : undefined;
+  const customerEmail =
+    typeof optionsOrEmail === 'string'
+      ? optionsOrEmail
+      : optionsOrEmail?.customerEmail;
+  const initialPassword =
+    typeof optionsOrEmail === 'object'
+      ? optionsOrEmail?.initialPassword
+      : undefined;
   await connectToDatabase();
 
   const instance =
@@ -1499,13 +1848,17 @@ export async function provisionInstance(
       idempotencyKey: `retry-${instance._id.toString()}`,
     });
     const refreshed = await ManagedDatabase.findById(instance._id);
-    if (!refreshed) throw new Error('Shared database record was not synchronized after provisioning.');
+    if (!refreshed)
+      throw new Error(
+        'Shared database record was not synchronized after provisioning.',
+      );
     return refreshed;
   }
 
   // 1. Atomically reserve an available hosting node if not already assigned
   let node: IHostingNode | null = null;
-  const retryAllocationKey = instance.allocationToken || `retry-${instance._id.toString()}`;
+  const retryAllocationKey =
+    instance.allocationToken || `retry-${instance._id.toString()}`;
   const reservation = await reserveHostingNodeSlot({
     nodeId: instance.hostingNodeId?.toString(),
     allocationMode: 'DEDICATED',
@@ -1520,9 +1873,12 @@ export async function provisionInstance(
 
   if (!node) {
     instance.status = 'FAILED';
-    instance.adminNotes = 'No dedicated database hosting servers available for assignment';
+    instance.adminNotes =
+      'No dedicated database hosting servers available for assignment';
     await instance.save();
-    throw new Error('No dedicated database hosting servers are currently available. Please email support@liorandb.com for this query.');
+    throw new Error(
+      'No dedicated database hosting servers are currently available. Please email support@liorandb.com for this query.',
+    );
   }
 
   const plan = getPlan(instance.planId);
@@ -1560,11 +1916,15 @@ export async function provisionInstance(
 
   if (!deploymentResult.success || !deploymentResult.nativeConnectionUri) {
     instance.status = 'FAILED';
-    instance.adminNotes = deploymentResult.error || 'Failed to provision on Rust server';
+    instance.adminNotes =
+      deploymentResult.error || 'Failed to provision on Rust server';
     await instance.save();
 
     if (instance.allocationToken) {
-      await releaseHostingNodeReservation(node._id.toString(), instance.allocationToken);
+      await releaseHostingNodeReservation(
+        node._id.toString(),
+        instance.allocationToken,
+      );
     }
     await HostingNode.findByIdAndUpdate(node._id, {
       $set: {
@@ -1575,7 +1935,11 @@ export async function provisionInstance(
         quarantineReason: `${node.name} unavailable: reset required.`,
         cleanupFailureReason: deploymentResult.error,
       },
-      $unset: { currentAllocationId: 1, allocationExpiresAt: 1, assignedInstanceId: 1 },
+      $unset: {
+        currentAllocationId: 1,
+        allocationExpiresAt: 1,
+        assignedInstanceId: 1,
+      },
     });
 
     throw new Error(`${node.name} unavailable: reset required.`);
@@ -1583,61 +1947,25 @@ export async function provisionInstance(
 
   // 3. Authoritatively verify physical server reachability and customer database accessibility
   const isMockProvider = process.env.LIORANDB_MOCK_DRIVER === 'true';
-  const isConnexusInternal =
-    databaseName === 'lcs' ||
-    instance.name.toLowerCase().includes('connexus') ||
-    instance.planId === 'connexus_internal';
-
   if (!isMockProvider) {
-    let readinessResponse: ReadinessResponseDiagnostics | undefined;
     try {
-      const { LioranDBClient } = await import('@liorandb/driver');
-      const testClient = new LioranDBClient(deploymentResult.nativeConnectionUri, {
-        transport: deploymentResult.transport || 'grpc',
-        tls: deploymentResult.tls,
-        allowHttpFallback: false,
-        timeoutMS: 10000,
-        connectTimeoutMS: 5000,
-        requestTimeoutMS: 10000,
-        maxRetries: 2,
-      });
-      testClient.setResponseObserver((diagnostics) => {
-        readinessResponse = {
-          transport: diagnostics.transport,
-          operation: diagnostics.operation,
-          ok: diagnostics.ok,
-          httpStatus: diagnostics.httpStatus,
-          requestId: diagnostics.requestId,
-          contentType: diagnostics.headers.get('content-type') || undefined,
-          contentLength: diagnostics.headers.get('content-length') || undefined,
-        };
-      });
-      await testClient.connect();
-
-      try {
-        if (!testClient.isConnected()) {
-          throw new Error('Connection established but client is not in connected state.');
-        }
-
-        const customerDb = testClient.db(databaseName);
-        await customerDb.listCollections();
-
-        if (isConnexusInternal) {
-          const { initConnexusCollectionsAndIndexes } = await import('../../database');
-          await initConnexusCollectionsAndIndexes(customerDb);
-        }
-      } finally {
-        await testClient.close().catch(() => {});
-      }
-    } catch (readinessErr: unknown) {
-      const errMessage = readinessErr instanceof Error ? readinessErr.message : String(readinessErr);
-      logReadinessFailureDiagnostics({
-        endpoint: deploymentResult.grpcEndpoint || deploymentResult.httpEndpoint || deploymentResult.connectionHost || 'unknown',
+      const readinessClient = LioranDBAdminClient.forNode(node);
+      await readinessClient.verifyCustomerReadiness({
         database: databaseName,
-        selectedTransport: deploymentResult.transport || 'grpc',
-        tls: deploymentResult.tls === true,
+        username: deploymentResult.effectiveUsername || username,
+        password: deploymentResult.generatedPassword || initialPassword || '',
+      });
+    } catch (readinessErr: unknown) {
+      const errMessage =
+        readinessErr instanceof Error
+          ? readinessErr.message
+          : String(readinessErr);
+      logReadinessFailureDiagnostics({
+        endpoint: resolveControlPlaneEndpoint(node),
+        database: databaseName,
+        selectedTransport: 'http',
+        tls: true,
         error: readinessErr,
-        response: readinessResponse,
       });
       const failReason = `${node.name} unavailable: reset required.`;
       instance.status = 'FAILED';
@@ -1652,7 +1980,11 @@ export async function provisionInstance(
           quarantineReason: failReason,
           cleanupFailureReason: errMessage,
         },
-        $unset: { currentAllocationId: 1, allocationExpiresAt: 1, assignedInstanceId: 1 },
+        $unset: {
+          currentAllocationId: 1,
+          allocationExpiresAt: 1,
+          assignedInstanceId: 1,
+        },
       });
 
       throw new Error(failReason);
@@ -1660,20 +1992,32 @@ export async function provisionInstance(
   }
 
   const now = new Date();
-  const hourlyRatePaise = plan?.hourlyRatePaise || (instance.planId === 'shared' ? 100 : 800);
+  const hourlyRatePaise =
+    plan?.hourlyRatePaise || (instance.planId === 'shared' ? 100 : 800);
   const backupMonthlyPaise = instance.backupEnabled ? BACKUP_MONTHLY_PAISE : 0;
 
   // 4. Store encrypted native connection URI and admin password, mark ACTIVE
-  instance.encryptedConnectionUri = encrypt(deploymentResult.nativeConnectionUri);
+  instance.encryptedConnectionUri = encrypt(
+    deploymentResult.nativeConnectionUri,
+  );
   instance.username = deploymentResult.effectiveUsername || instance.username;
-  instance.rootUsername = deploymentResult.effectiveUsername || instance.rootUsername;
+  instance.rootUsername =
+    deploymentResult.effectiveUsername || instance.rootUsername;
   instance.providerDatabaseId = deploymentResult.providerDatabaseId;
   instance.host = deploymentResult.connectionHost || instance.host;
   instance.port = deploymentResult.connectionPort || instance.port;
   instance.grpcUrl = deploymentResult.grpcEndpoint || instance.grpcUrl;
-  instance.grpcPort = deploymentResult.grpcEndpoint ? Number(new URL(`http://${deploymentResult.grpcEndpoint}`).port || instance.grpcPort || 27019) : instance.grpcPort;
+  instance.grpcPort = deploymentResult.grpcEndpoint
+    ? Number(
+        new URL(`http://${deploymentResult.grpcEndpoint}`).port ||
+          instance.grpcPort ||
+          27019,
+      )
+    : instance.grpcPort;
   if (deploymentResult.generatedPassword) {
-    instance.encryptedControlPlaneCredential = encrypt(deploymentResult.generatedPassword);
+    instance.encryptedControlPlaneCredential = encrypt(
+      deploymentResult.generatedPassword,
+    );
   }
   instance.status = 'ACTIVE';
   instance.planName = plan?.name || 'Dedicated';
@@ -1709,7 +2053,9 @@ export async function provisionInstance(
       },
     ];
   } else {
-    const adminUser = instance.databaseUsers.find((u) => u.username === username);
+    const adminUser = instance.databaseUsers.find(
+      (u) => u.username === username,
+    );
     if (adminUser && adminEncryptedPassword) {
       adminUser.encryptedPassword = adminEncryptedPassword;
     }
@@ -1728,7 +2074,7 @@ export async function provisionInstance(
   }
   await HostingNode.updateOne(
     { _id: node._id },
-    { $set: { healthStatus: 'HEALTHY', lastCredentialRotationAt: now } }
+    { $set: { healthStatus: 'HEALTHY', lastCredentialRotationAt: now } },
   );
 
   // 5. Create initial billing interval record only after active verification
@@ -1750,14 +2096,35 @@ export async function provisionInstance(
 
 @Injectable()
 export class ProvisioningService {
-  allocateAndProvision(params: AllocateAndProvisionParams) { return allocateAndProvisionInstance(params); }
-  provision(instanceOrId: string | IManagedDatabase, optionsOrEmail?: string | { customerEmail?: string; initialPassword?: string }) { return provisionInstance(instanceOrId, optionsOrEmail); }
-  createDeployment(params: DeploymentParams) { return provisioningProvider.createDeployment(params); }
-  suspendDeployment(instanceId: string, reason?: string) { return provisioningProvider.suspendDeployment(instanceId, reason); }
-  resumeDeployment(instanceId: string) { return provisioningProvider.resumeDeployment(instanceId); }
-  rotateCredentials(instanceId: string) { return provisioningProvider.rotateCredentials(instanceId); }
-  resetDeployment(instanceId: string, confirmation: string) { return provisioningProvider.resetDeployment(instanceId, confirmation); }
-  terminateDeployment(instanceId: string) { return provisioningProvider.terminateDeployment(instanceId); }
-  getDeploymentStatus(instanceId: string) { return provisioningProvider.getDeploymentStatus(instanceId); }
+  allocateAndProvision(params: AllocateAndProvisionParams) {
+    return allocateAndProvisionInstance(params);
+  }
+  provision(
+    instanceOrId: string | IManagedDatabase,
+    optionsOrEmail?:
+      string | { customerEmail?: string; initialPassword?: string },
+  ) {
+    return provisionInstance(instanceOrId, optionsOrEmail);
+  }
+  createDeployment(params: DeploymentParams) {
+    return provisioningProvider.createDeployment(params);
+  }
+  suspendDeployment(instanceId: string, reason?: string) {
+    return provisioningProvider.suspendDeployment(instanceId, reason);
+  }
+  resumeDeployment(instanceId: string) {
+    return provisioningProvider.resumeDeployment(instanceId);
+  }
+  rotateCredentials(instanceId: string) {
+    return provisioningProvider.rotateCredentials(instanceId);
+  }
+  resetDeployment(instanceId: string, confirmation: string) {
+    return provisioningProvider.resetDeployment(instanceId, confirmation);
+  }
+  terminateDeployment(instanceId: string) {
+    return provisioningProvider.terminateDeployment(instanceId);
+  }
+  getDeploymentStatus(instanceId: string) {
+    return provisioningProvider.getDeploymentStatus(instanceId);
+  }
 }
-

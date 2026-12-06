@@ -29,6 +29,7 @@ import {
   RustCleanStateResponse,
   CleanVerificationStatus,
   LioranDBAdminRequestOptions,
+  CustomerReadinessResult,
 } from './types';
 import {
   LioranDBAdminError,
@@ -41,7 +42,11 @@ import {
   LioranDBUnreachableError,
   classifyNetworkError,
 } from './errors';
-import { normalizeControlPlaneUrl, resolveControlPlaneEndpoint, resolveControlPlaneToken } from './url';
+import {
+  normalizeControlPlaneUrl,
+  resolveControlPlaneEndpoint,
+  resolveControlPlaneToken,
+} from './url';
 import {
   parseSharedHostingStatus,
   parseSharedHostingStorage,
@@ -71,9 +76,28 @@ export interface LioranDBClientOptions {
   timeoutMs?: number;
 }
 
-export const SYSTEM_DATABASES = new Set(['_system', 'system', 'admin', 'local', '_lioran_system']);
-export const SYSTEM_COLLECTIONS = new Set(['system_state', '_system_state', '_schema', 'system_catalog', '_system', 'system_users', 'system_tables']);
-export const SYSTEM_USERS = new Set(['admin', 'root', '_system', 'lioran_admin']);
+export const SYSTEM_DATABASES = new Set([
+  '_system',
+  'system',
+  'admin',
+  'local',
+  '_lioran_system',
+]);
+export const SYSTEM_COLLECTIONS = new Set([
+  'system_state',
+  '_system_state',
+  '_schema',
+  'system_catalog',
+  '_system',
+  'system_users',
+  'system_tables',
+]);
+export const SYSTEM_USERS = new Set([
+  'admin',
+  'root',
+  '_system',
+  'lioran_admin',
+]);
 
 export type CleanupStage =
   | 'HEALTH_INSPECTION'
@@ -124,7 +148,8 @@ export function logCleanupStage(payload: CleanupLogPayload): void {
 
   const logEntry = {
     timestamp: new Date().toISOString(),
-    level: payload.isClean === false || payload.failureReason ? 'error' : 'info',
+    level:
+      payload.isClean === false || payload.failureReason ? 'error' : 'info',
     scope: 'TENANT_CLEANUP',
     instanceId: payload.instanceId,
     nodeId: payload.nodeId,
@@ -147,7 +172,8 @@ export function formatResidualResourceItem(item: unknown): string {
   if (!item || typeof item !== 'object') return String(item);
   const obj = item as Record<string, unknown>;
   const type = obj.resource_type || obj.type || obj.kind || '';
-  const idOrName = obj.name || obj.id || obj.identifier || obj.username || obj.database || '';
+  const idOrName =
+    obj.name || obj.id || obj.identifier || obj.username || obj.database || '';
   if (type && idOrName) return `${type} '${idOrName}'`;
   if (idOrName) return String(idOrName);
   try {
@@ -164,9 +190,13 @@ export function formatResidualCustomerResources(residuals: unknown): string[] {
   }
   if (typeof residuals === 'object') {
     const entries: string[] = [];
-    for (const [key, val] of Object.entries(residuals as Record<string, unknown>)) {
+    for (const [key, val] of Object.entries(
+      residuals as Record<string, unknown>,
+    )) {
       if (Array.isArray(val) && val.length > 0) {
-        entries.push(`${key}: [${val.map(formatResidualResourceItem).join(', ')}]`);
+        entries.push(
+          `${key}: [${val.map(formatResidualResourceItem).join(', ')}]`,
+        );
       } else if (typeof val === 'number' && val > 0) {
         entries.push(`${key}: ${val}`);
       } else if (val) {
@@ -179,11 +209,25 @@ export function formatResidualCustomerResources(residuals: unknown): string[] {
 }
 
 export function normalizeRole(role?: string): string {
-  const normalized = (role || '').trim().toLowerCase().replace(/[-_\s]/g, '');
+  const normalized = (role || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[-_\s]/g, '');
   if (normalized === 'readwrite' || normalized === 'rw') return 'read_write';
-  if (normalized === 'readonly' || normalized === 'read' || normalized === 'ro') return 'read_only';
-  if (normalized === 'writeonly' || normalized === 'write' || normalized === 'wo') return 'write_only';
-  if (normalized === 'admin' || normalized === 'dbadmin' || normalized === 'superadmin') return 'admin';
+  if (normalized === 'readonly' || normalized === 'read' || normalized === 'ro')
+    return 'read_only';
+  if (
+    normalized === 'writeonly' ||
+    normalized === 'write' ||
+    normalized === 'wo'
+  )
+    return 'write_only';
+  if (
+    normalized === 'admin' ||
+    normalized === 'dbadmin' ||
+    normalized === 'superadmin'
+  )
+    return 'admin';
   return role || 'read_write';
 }
 
@@ -201,7 +245,10 @@ export class LioranDBAdminClient {
     this.instanceName = options.instanceName;
     this.endpoint = normalizeControlPlaneUrl(options.endpoint);
     this.controlPlaneToken = options.controlPlaneToken || options.token;
-    this.gatewayToken = options.gatewayToken || process.env.LIORANDB_MANAGEMENT_GATEWAY_TOKEN?.trim() || undefined;
+    this.gatewayToken =
+      options.gatewayToken ||
+      process.env.LIORANDB_MANAGEMENT_GATEWAY_TOKEN?.trim() ||
+      undefined;
     this.timeoutMs = options.timeoutMs || 10000;
   }
 
@@ -219,7 +266,7 @@ export class LioranDBAdminClient {
       encryptedControlPlaneCredential?: string;
       hostingNodeId?: unknown;
     },
-    node?: Partial<IHostingNode> | null
+    node?: Partial<IHostingNode> | null,
   ): LioranDBAdminClient {
     // 1. Check if node is provided or populated on instance
     const populatedNode =
@@ -258,38 +305,56 @@ export class LioranDBAdminClient {
       controlPlaneEndpoint?: string;
       encryptedControlPlaneCredential?: string;
       hostingNodeId?: unknown;
-    }
+    },
   ): Promise<LioranDBAdminClient> {
     if (
       instance.hostingNodeId &&
       typeof instance.hostingNodeId === 'object' &&
-      ('encryptedControlPlaneToken' in instance.hostingNodeId || 'controlPlaneEndpoint' in instance.hostingNodeId)
+      ('encryptedControlPlaneToken' in instance.hostingNodeId ||
+        'controlPlaneEndpoint' in instance.hostingNodeId)
     ) {
-      return LioranDBAdminClient.forInstance(instance, instance.hostingNodeId as unknown as Partial<IHostingNode>);
+      return LioranDBAdminClient.forInstance(
+        instance,
+        instance.hostingNodeId as unknown as Partial<IHostingNode>,
+      );
     }
 
     if (instance.hostingNodeId) {
       try {
-        const { default: HostingNode } = await import('../../database/models/HostingNode');
+        const { default: HostingNode } =
+          await import('../../database/models/HostingNode');
         const node = await HostingNode.findById(instance.hostingNodeId).lean();
         if (node) {
-          return LioranDBAdminClient.forInstance(instance, node as Partial<IHostingNode>);
+          return LioranDBAdminClient.forInstance(
+            instance,
+            node as Partial<IHostingNode>,
+          );
         }
       } catch (err) {
-        console.warn('[ControlPlane] Failed to lookup hosting node by ID for instance:', (err as Error).message);
+        console.warn(
+          '[ControlPlane] Failed to lookup hosting node by ID for instance:',
+          (err as Error).message,
+        );
       }
     }
 
     // Attempt lookup by host
     if (instance.host) {
       try {
-        const { default: HostingNode } = await import('../../database/models/HostingNode');
+        const { default: HostingNode } =
+          await import('../../database/models/HostingNode');
         const node = await HostingNode.findOne({ dbUrl: instance.host }).lean();
         if (node) {
-          return LioranDBAdminClient.forInstance(instance, node as Partial<IHostingNode>);
+          return LioranDBAdminClient.forInstance(
+            instance,
+            node as Partial<IHostingNode>,
+          );
         }
       } catch (err) {
-        console.warn('[ControlPlane] Failed to lookup hosting node by host for instance:', (err as Error).message);
+        console.warn(
+          '[ControlPlane] Failed to lookup hosting node by host for instance:',
+          (err as Error).message,
+        );
       }
     }
 
@@ -308,7 +373,7 @@ export class LioranDBAdminClient {
       controlPlaneEndpoint?: string;
       encryptedControlPlaneToken?: string;
       serverIdentity?: string;
-    }
+    },
   ): LioranDBAdminClient {
     // 1. Resolve per-node decrypted control plane token (highest precedence)
     const token = resolveControlPlaneToken(node);
@@ -329,11 +394,19 @@ export class LioranDBAdminClient {
    * Internal HTTP dispatcher handling dual-layer authentication, timeouts, request IDs, retries, and ApiEnvelope parsing.
    */
   private async dispatch<T>(options: LioranDBAdminRequestOptions): Promise<T> {
+    if (/\.grpc\.liorandb\.com$/i.test(new URL(this.endpoint).hostname)) {
+      throw new LioranDBAdminError(
+        'Management operations cannot target a gRPC hostname.',
+        { code: 'GRPC_MANAGEMENT_ENDPOINT_FORBIDDEN', statusCode: 500 },
+      );
+    }
     const requestId = `req_${Date.now()}_${generateSecureToken(4)}`;
-    const path = options.path.startsWith('/') ? options.path : `/${options.path}`;
+    const path = options.path.startsWith('/')
+      ? options.path
+      : `/${options.path}`;
     const url = `${this.endpoint}${path}`;
     const method = options.method || 'GET';
-    const timeout = options.timeoutMs || this.timeoutMs;
+    const timeout = options?.timeoutMs || this.timeoutMs;
     const maxRetries = options.retries ?? (method === 'GET' ? 1 : 0);
 
     let lastError: unknown;
@@ -346,12 +419,14 @@ export class LioranDBAdminClient {
         this.lastRequestId = requestId;
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
-          'Accept': 'application/json',
+          Accept: 'application/json',
           'X-Request-Id': requestId,
         };
 
         // Layer 1: Caddy Management Gateway Authentication Header
-        const effectiveGatewayToken = this.gatewayToken || process.env.LIORANDB_MANAGEMENT_GATEWAY_TOKEN?.trim();
+        const effectiveGatewayToken =
+          this.gatewayToken ||
+          process.env.LIORANDB_MANAGEMENT_GATEWAY_TOKEN?.trim();
         if (effectiveGatewayToken) {
           headers['X-Lioran-Gateway-Token'] = effectiveGatewayToken;
         }
@@ -368,7 +443,10 @@ export class LioranDBAdminClient {
         const response = await fetch(url, {
           method,
           headers,
-          body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+          body:
+            options.body !== undefined
+              ? JSON.stringify(options.body)
+              : undefined,
           signal: controller.signal,
         });
 
@@ -388,36 +466,57 @@ export class LioranDBAdminClient {
         // Distinct handling for HTTP 401 (Bearer token auth failure) vs HTTP 403 (Gateway auth or forbidden role)
         if (response.status === 401) {
           const targetId = this.instanceName || this.instanceId || 'unknown';
-          console.warn(`[ControlPlane] Bearer authentication failed (HTTP 401) on ${method} ${path} [target: ${targetId}, endpoint: ${this.endpoint}]. Layer: LIORANDB_BEARER_AUTH`);
-          const errMsg = envelope?.error?.message || 'Control plane bearer token authentication failed (HTTP 401). Verify the node control plane token.';
+          console.warn(
+            `[ControlPlane] Bearer authentication failed (HTTP 401) on ${method} ${path} [target: ${targetId}, endpoint: ${this.endpoint}]. Layer: LIORANDB_BEARER_AUTH`,
+          );
+          const errMsg =
+            envelope?.error?.message ||
+            'Control plane bearer token authentication failed (HTTP 401). Verify the node control plane token.';
           throw new LioranDBAuthenticationError(errMsg, { requestId });
         }
 
         if (response.status === 403) {
           const targetId = this.instanceName || this.instanceId || 'unknown';
-          const isCaddyGateway = !envelope?.error?.code || responseText.toLowerCase().includes('gateway') || responseText.toLowerCase().includes('caddy') || responseText.toLowerCase().includes('forbidden');
-          const layer = isCaddyGateway ? 'CADDY_MANAGEMENT_GATEWAY' : 'LIORANDB_AUTHORIZATION';
-          console.warn(`[ControlPlane] Access forbidden (HTTP 403) on ${method} ${path} [target: ${targetId}, endpoint: ${this.endpoint}]. Layer: ${layer}`);
-          const errMsg = envelope?.error?.message || (isCaddyGateway
-            ? 'Management gateway authentication failed (HTTP 403). Check X-Lioran-Gateway-Token and permissions.'
-            : 'Control plane authorization failed (HTTP 403). Insufficient permissions.');
+          const isCaddyGateway =
+            !envelope?.error?.code ||
+            responseText.toLowerCase().includes('gateway') ||
+            responseText.toLowerCase().includes('caddy') ||
+            responseText.toLowerCase().includes('forbidden');
+          const layer = isCaddyGateway
+            ? 'CADDY_MANAGEMENT_GATEWAY'
+            : 'LIORANDB_AUTHORIZATION';
+          console.warn(
+            `[ControlPlane] Access forbidden (HTTP 403) on ${method} ${path} [target: ${targetId}, endpoint: ${this.endpoint}]. Layer: ${layer}`,
+          );
+          const errMsg =
+            envelope?.error?.message ||
+            (isCaddyGateway
+              ? 'Management gateway authentication failed (HTTP 403). Check X-Lioran-Gateway-Token and permissions.'
+              : 'Control plane authorization failed (HTTP 403). Insufficient permissions.');
           throw new LioranDBForbiddenError(errMsg, { requestId });
         }
 
         if (response.status === 404) {
-          const errMsg = envelope?.error?.message || `Resource not found at ${path}`;
+          const errMsg =
+            envelope?.error?.message || `Resource not found at ${path}`;
           throw new LioranDBNotFoundError(errMsg, { requestId });
         }
 
         if (response.status === 409) {
-          const errMsg = envelope?.error?.message || `Resource conflict performing ${method} on ${path}`;
+          const errMsg =
+            envelope?.error?.message ||
+            `Resource conflict performing ${method} on ${path}`;
           throw new LioranDBConflictError(errMsg, { requestId });
         }
 
         if (!response.ok) {
           const targetId = this.instanceName || this.instanceId || 'unknown';
-          console.warn(`[ControlPlane] Server returned HTTP ${response.status} on ${method} ${path} [target: ${targetId}, endpoint: ${this.endpoint}]`);
-          const errMsg = envelope?.error?.message || `Server returned HTTP ${response.status}: ${responseText}`;
+          console.warn(
+            `[ControlPlane] Server returned HTTP ${response.status} on ${method} ${path} [target: ${targetId}, endpoint: ${this.endpoint}]`,
+          );
+          const errMsg =
+            envelope?.error?.message ||
+            `Server returned HTTP ${response.status}: ${responseText}`;
           const errCode = envelope?.error?.code || 'SERVER_ERROR';
           throw new LioranDBAdminError(errMsg, {
             statusCode: response.status,
@@ -435,16 +534,33 @@ export class LioranDBAdminClient {
 
         if (path === '/v1/admin/instance/provision') {
           const data = envelope?.data;
-          console.info('[ControlPlane] Provisioning response received', JSON.stringify({
-            endpoint: this.endpoint,
-            httpStatus: response.status,
-            requestId,
-            fieldNames: data && typeof data === 'object' ? Object.keys(data as object).sort() : [],
-            hasGeneratedPassword: Boolean(data && typeof data === 'object' && 'generated_password' in data && (data as Record<string, unknown>).generated_password),
-            connectionFieldNames: data && typeof data === 'object' && (data as Record<string, unknown>).connection && typeof (data as Record<string, unknown>).connection === 'object'
-              ? Object.keys((data as Record<string, unknown>).connection as object).sort()
-              : [],
-          }));
+          console.info(
+            '[ControlPlane] Provisioning response received',
+            JSON.stringify({
+              endpoint: this.endpoint,
+              httpStatus: response.status,
+              requestId,
+              fieldNames:
+                data && typeof data === 'object'
+                  ? Object.keys(data as object).sort()
+                  : [],
+              hasGeneratedPassword: Boolean(
+                data &&
+                typeof data === 'object' &&
+                'generated_password' in data &&
+                (data as Record<string, unknown>).generated_password,
+              ),
+              connectionFieldNames:
+                data &&
+                typeof data === 'object' &&
+                (data as Record<string, unknown>).connection &&
+                typeof (data as Record<string, unknown>).connection === 'object'
+                  ? Object.keys(
+                      (data as Record<string, unknown>).connection as object,
+                    ).sort()
+                  : [],
+            }),
+          );
         }
 
         // Return data from envelope or raw parsed payload
@@ -461,26 +577,44 @@ export class LioranDBAdminClient {
         clearTimeout(timer);
         lastError = err;
 
-        if (err instanceof Error && (err.name === 'AbortError' || err.message.includes('timeout'))) {
+        if (
+          err instanceof Error &&
+          (err.name === 'AbortError' || err.message.includes('timeout'))
+        ) {
           const targetId = this.instanceName || this.instanceId || 'unknown';
-          console.warn(`[ControlPlane] Request timeout on ${method} ${path} [target: ${targetId}, endpoint: ${this.endpoint}] after ${timeout}ms`);
-          lastError = new LioranDBTimeoutError(`Control plane request to ${path} timed out after ${timeout}ms`, { requestId, cause: err });
+          console.warn(
+            `[ControlPlane] Request timeout on ${method} ${path} [target: ${targetId}, endpoint: ${this.endpoint}] after ${timeout}ms`,
+          );
+          lastError = new LioranDBTimeoutError(
+            `Control plane request to ${path} timed out after ${timeout}ms`,
+            { requestId, cause: err },
+          );
         } else if (
           err instanceof TypeError &&
-          (err.message.includes('fetch failed') || err.message.includes('ECONNREFUSED') || err.message.includes('ENOTFOUND'))
+          (err.message.includes('fetch failed') ||
+            err.message.includes('ECONNREFUSED') ||
+            err.message.includes('ENOTFOUND'))
         ) {
           const targetId = this.instanceName || this.instanceId || 'unknown';
           const networkCode = classifyNetworkError(err);
-          console.warn(`[ControlPlane] ${networkCode} on ${method} ${path} [target: ${targetId}, endpoint: ${this.endpoint}]`);
-          lastError = new LioranDBUnreachableError(`Cannot connect to LioranDB server (${networkCode}).`, {
-            requestId,
-            cause: err,
-            code: networkCode,
-          });
+          console.warn(
+            `[ControlPlane] ${networkCode} on ${method} ${path} [target: ${targetId}, endpoint: ${this.endpoint}]`,
+          );
+          lastError = new LioranDBUnreachableError(
+            `Cannot connect to LioranDB server (${networkCode}).`,
+            {
+              requestId,
+              cause: err,
+              code: networkCode,
+            },
+          );
         }
 
         // Retry only GET requests on transient network issues
-        if (attempt < maxRetries && (method === 'GET' || options.idempotencyKey)) {
+        if (
+          attempt < maxRetries &&
+          (method === 'GET' || options.idempotencyKey)
+        ) {
           const delay = Math.pow(2, attempt) * 200;
           await new Promise((r) => setTimeout(r, delay));
           continue;
@@ -490,6 +624,155 @@ export class LioranDBAdminClient {
     }
 
     throw lastError;
+  }
+
+  /**
+   * Verifies a newly provisioned customer allocation through the Rust REST
+   * data API. This intentionally does not instantiate the database SDK: SDK
+   * transport selection is reserved for customer-facing application traffic.
+   * Routes are the Rust contract: /auth/login, /auth/me, /databases and
+   * /databases/:database/collections.
+   */
+  public async verifyCustomerReadiness(params: {
+    database: string;
+    username: string;
+    password: string;
+  }): Promise<CustomerReadinessResult> {
+    const login = await this.dispatchWithoutControlPlaneToken<{
+      access_token?: string;
+    }>({
+      path: '/v1/auth/login',
+      method: 'POST',
+      body: { username: params.username, password: params.password },
+      retries: 0,
+    });
+    const accessToken = login?.access_token;
+    if (!accessToken) {
+      throw new LioranDBAuthenticationError(
+        'Customer REST login did not return an access token.',
+      );
+    }
+
+    await this.dispatchWithBearer<Record<string, unknown>>(
+      '/v1/auth/me',
+      accessToken,
+    );
+    const databases = await this.dispatchWithBearer<unknown>(
+      '/v1/databases',
+      accessToken,
+    );
+    const visibleDatabases = Array.isArray(databases)
+      ? databases.map(String)
+      : [];
+    if (!visibleDatabases.includes(params.database)) {
+      throw new LioranDBNotFoundError(
+        `Customer database '${params.database}' is not visible to the authenticated user.`,
+      );
+    }
+
+    await this.dispatchWithBearer<unknown>(
+      `/v1/databases/${encodeURIComponent(params.database)}/collections`,
+      accessToken,
+    );
+    return {
+      database: params.database,
+      username: params.username,
+      authenticated: true,
+      databaseVisible: true,
+      permissionsVerified: true,
+      ready: true,
+      routes: [
+        '/v1/auth/login',
+        '/v1/auth/me',
+        '/v1/databases',
+        `/v1/databases/${encodeURIComponent(params.database)}/collections`,
+      ],
+    };
+  }
+
+  private async dispatchWithoutControlPlaneToken<T>(
+    options: LioranDBAdminRequestOptions,
+  ): Promise<T> {
+    return this.dispatchWithBearer<T>(options.path, undefined, options);
+  }
+
+  private async dispatchWithBearer<T>(
+    path: string,
+    bearerToken?: string,
+    options?: LioranDBAdminRequestOptions,
+  ): Promise<T> {
+    const requestId = `req_${Date.now()}_${generateSecureToken(4)}`;
+    const controller = new AbortController();
+    const timeout = options?.timeoutMs || this.timeoutMs;
+    const timer = setTimeout(() => controller.abort(), timeout);
+    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'X-Request-Id': requestId,
+    };
+    const gatewayToken =
+      this.gatewayToken ||
+      process.env.LIORANDB_MANAGEMENT_GATEWAY_TOKEN?.trim();
+    if (gatewayToken) headers['X-Lioran-Gateway-Token'] = gatewayToken;
+    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+    try {
+      const response = await fetch(`${this.endpoint}${normalizedPath}`, {
+        method: options?.method || 'GET',
+        headers,
+        body:
+          options?.body === undefined
+            ? undefined
+            : JSON.stringify(options.body),
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let envelope: ApiEnvelope<T> | null = null;
+      try {
+        envelope = text ? (JSON.parse(text) as ApiEnvelope<T>) : null;
+      } catch {
+        /* handled below */
+      }
+      if (response.status === 401)
+        throw new LioranDBAuthenticationError(
+          envelope?.error?.message || 'Customer REST authentication failed.',
+          { requestId },
+        );
+      if (response.status === 403)
+        throw new LioranDBForbiddenError(
+          envelope?.error?.message || 'Customer REST permission denied.',
+          { requestId },
+        );
+      if (!response.ok)
+        throw new LioranDBAdminError(
+          envelope?.error?.message ||
+            `REST request failed with HTTP ${response.status}.`,
+          {
+            statusCode: response.status,
+            code: envelope?.error?.code || 'REST_REQUEST_FAILED',
+            requestId,
+          },
+        );
+      if (envelope?.error)
+        throw new LioranDBAdminError(envelope.error.message, {
+          code: envelope.error.code,
+          requestId,
+        });
+      return (envelope?.data ?? {}) as T;
+    } catch (error) {
+      if (error instanceof LioranDBAdminError) throw error;
+      if (error instanceof Error && error.name === 'AbortError')
+        throw new LioranDBTimeoutError(
+          `REST request to ${normalizedPath} timed out.`,
+          { requestId, cause: error },
+        );
+      throw new LioranDBUnreachableError(
+        `Cannot reach management REST endpoint for ${normalizedPath}.`,
+        { requestId, cause: error },
+      );
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // ==========================================
@@ -521,16 +804,22 @@ export class LioranDBAdminClient {
       method: 'GET',
     });
     if (!Array.isArray(payload)) {
-      throw new LioranDBAdminError('Control plane returned an invalid tenant list response.', {
-        code: 'INVALID_CONTROL_PLANE_RESPONSE',
-        statusCode: 502,
-      });
+      throw new LioranDBAdminError(
+        'Control plane returned an invalid tenant list response.',
+        {
+          code: 'INVALID_CONTROL_PLANE_RESPONSE',
+          statusCode: 502,
+        },
+      );
     }
     return payload.map((tenant) => parseTenant(tenant));
   }
 
   /** Provision a tenant. Retries are only enabled when an idempotency key is supplied. */
-  public async createSharedTenant(input: CreateTenantInput, idempotencyKey: string): Promise<CreateTenantResult> {
+  public async createSharedTenant(
+    input: CreateTenantInput,
+    idempotencyKey: string,
+  ): Promise<CreateTenantResult> {
     const payload = await this.dispatch<unknown>({
       path: '/v1/control/tenants',
       method: 'POST',
@@ -541,8 +830,18 @@ export class LioranDBAdminClient {
     const raw = (payload as { tenant?: unknown })?.tenant ?? payload;
     return {
       tenant: parseTenant(raw),
-      credentials: (payload as { credentials?: { username: string; password: string } })?.credentials,
-      instance: (payload as { instance?: { type: string; memory_limit_bytes: number; cpu_limit_cores: number } })?.instance,
+      credentials: (
+        payload as { credentials?: { username: string; password: string } }
+      )?.credentials,
+      instance: (
+        payload as {
+          instance?: {
+            type: string;
+            memory_limit_bytes: number;
+            cpu_limit_cores: number;
+          };
+        }
+      )?.instance,
     };
   }
 
@@ -554,7 +853,10 @@ export class LioranDBAdminClient {
     return parseTenant(payload);
   }
 
-  public async updateSharedTenant(tenantId: string, input: PatchTenantInput): Promise<RustTenant> {
+  public async updateSharedTenant(
+    tenantId: string,
+    input: PatchTenantInput,
+  ): Promise<RustTenant> {
     const payload = await this.dispatch<unknown>({
       path: `/v1/control/tenants/${encodeURIComponent(tenantId)}`,
       method: 'PATCH',
@@ -563,7 +865,9 @@ export class LioranDBAdminClient {
     return parseTenant(payload);
   }
 
-  public async deleteSharedTenant(tenantId: string): Promise<TenantActionResult> {
+  public async deleteSharedTenant(
+    tenantId: string,
+  ): Promise<TenantActionResult> {
     return this.dispatch<TenantActionResult>({
       path: `/v1/control/tenants/${encodeURIComponent(tenantId)}`,
       method: 'DELETE',
@@ -595,21 +899,28 @@ export class LioranDBAdminClient {
     return parseTenant(payload.tenant ?? payload);
   }
 
-  public async rotateSharedTenantCredentials(tenantId: string): Promise<TenantCredentialRotation> {
+  public async rotateSharedTenantCredentials(
+    tenantId: string,
+  ): Promise<TenantCredentialRotation> {
     const payload = await this.dispatch<TenantCredentialRotation>({
       path: `/v1/control/tenants/${encodeURIComponent(tenantId)}/credentials/rotate`,
       method: 'POST',
     });
     if (!payload?.credentials?.username || !payload.credentials.password) {
-      throw new LioranDBAdminError('Control plane did not return rotated tenant credentials.', {
-        code: 'INVALID_CONTROL_PLANE_RESPONSE',
-        statusCode: 502,
-      });
+      throw new LioranDBAdminError(
+        'Control plane did not return rotated tenant credentials.',
+        {
+          code: 'INVALID_CONTROL_PLANE_RESPONSE',
+          statusCode: 502,
+        },
+      );
     }
     return payload;
   }
 
-  public async getSharedTenantUsage(tenantId: string): Promise<RustTenantUsage> {
+  public async getSharedTenantUsage(
+    tenantId: string,
+  ): Promise<RustTenantUsage> {
     const payload = await this.dispatch<unknown>({
       path: `/v1/control/tenants/${encodeURIComponent(tenantId)}/usage`,
       method: 'GET',
@@ -617,7 +928,9 @@ export class LioranDBAdminClient {
     return parseTenantUsage(payload);
   }
 
-  public async getSharedTenantMetrics(tenantId: string): Promise<RustTenantUsage> {
+  public async getSharedTenantMetrics(
+    tenantId: string,
+  ): Promise<RustTenantUsage> {
     const payload = await this.dispatch<unknown>({
       path: `/v1/control/tenants/${encodeURIComponent(tenantId)}/metrics`,
       method: 'GET',
@@ -629,7 +942,9 @@ export class LioranDBAdminClient {
    * Fetches real, unsimulated server health, version, uptime, storage, and statistics.
    * Path: GET /v1/admin/status
    */
-  public async getServerStatus(options: { timeoutMs?: number; retries?: number } = {}): Promise<LioranDBServerStatus> {
+  public async getServerStatus(
+    options: { timeoutMs?: number; retries?: number } = {},
+  ): Promise<LioranDBServerStatus> {
     const rawData = await this.dispatch<RustAdminStatusData>({
       path: '/v1/admin/status',
       method: 'GET',
@@ -640,7 +955,9 @@ export class LioranDBAdminClient {
       timeoutMs: options.timeoutMs ?? Math.max(this.timeoutMs, 15000),
     });
 
-    const stateUpper = String(rawData.state || rawData.status || '').toUpperCase();
+    const stateUpper = String(
+      rawData.state || rawData.status || '',
+    ).toUpperCase();
     const isHealthy =
       stateUpper === 'READY' ||
       stateUpper === 'ACTIVE' ||
@@ -652,16 +969,23 @@ export class LioranDBAdminClient {
       stateUpper === 'RESTORING';
 
     return {
-      status: isHealthy ? 'HEALTHY' : isMaintenance ? 'MAINTENANCE' : 'DEGRADED',
+      status: isHealthy
+        ? 'HEALTHY'
+        : isMaintenance
+          ? 'MAINTENANCE'
+          : 'DEGRADED',
       instanceId: rawData.instance_id,
       version: rawData.server_version || rawData.version,
-      uptimeSeconds: rawData.uptime_ms !== undefined
-        ? Math.floor(rawData.uptime_ms / 1000)
-        : rawData.uptime_seconds,
+      uptimeSeconds:
+        rawData.uptime_ms !== undefined
+          ? Math.floor(rawData.uptime_ms / 1000)
+          : rawData.uptime_seconds,
       storageBytes: rawData.storage_usage?.engine_accounted_bytes,
-      memoryBytesUsed: (rawData as any).memory_bytes ?? (rawData as any).memory_bytes_used,
+      memoryBytesUsed:
+        (rawData as any).memory_bytes ?? (rawData as any).memory_bytes_used,
       databaseCount: rawData.database_count ?? (rawData as any).total_databases,
-      collectionCount: rawData.collection_count ?? (rawData as any).total_collections,
+      collectionCount:
+        rawData.collection_count ?? (rawData as any).total_collections,
       documentCount: rawData.document_count ?? (rawData as any).total_documents,
       userCount: rawData.user_count,
       state: rawData.state || rawData.status || 'Ready',
@@ -674,7 +998,10 @@ export class LioranDBAdminClient {
    * reset. Reset requests can acknowledge before the engine has finished
    * restarting, so callers must not provision against the transitional state.
    */
-  public async waitForReady(options?: { attempts?: number; delayMs?: number }): Promise<LioranDBServerStatus> {
+  public async waitForReady(options?: {
+    attempts?: number;
+    delayMs?: number;
+  }): Promise<LioranDBServerStatus> {
     const attempts = Math.max(1, options?.attempts || 8);
     const delayMs = Math.max(0, options?.delayMs || 1000);
     let lastStatus: LioranDBServerStatus | undefined;
@@ -684,7 +1011,10 @@ export class LioranDBAdminClient {
         const status = await this.getServerStatus();
         lastStatus = status;
         const state = String(status.state || status.status || '').toUpperCase();
-        if (status.status === 'HEALTHY' || ['READY', 'ACTIVE', 'OK', 'HEALTHY'].includes(state)) {
+        if (
+          status.status === 'HEALTHY' ||
+          ['READY', 'ACTIVE', 'OK', 'HEALTHY'].includes(state)
+        ) {
           return status;
         }
       } catch {
@@ -696,10 +1026,15 @@ export class LioranDBAdminClient {
       }
     }
 
-    const state = lastStatus ? ` (state: ${lastStatus.state || lastStatus.status})` : '';
-    throw new LioranDBResetError(`LioranDB did not return to Ready state after reset${state}.`, {
-      statusCode: 503,
-    });
+    const state = lastStatus
+      ? ` (state: ${lastStatus.state || lastStatus.status})`
+      : '';
+    throw new LioranDBResetError(
+      `LioranDB did not return to Ready state after reset${state}.`,
+      {
+        statusCode: 503,
+      },
+    );
   }
 
   /**
@@ -715,8 +1050,8 @@ export class LioranDBAdminClient {
     const rawUsers: any[] = Array.isArray(usersResponse)
       ? usersResponse
       : Array.isArray(usersResponse?.users)
-      ? usersResponse.users
-      : [];
+        ? usersResponse.users
+        : [];
 
     return rawUsers.map((u) => {
       const rawRole = u.role || (u.roles && u.roles[0]) || 'read_write';
@@ -729,8 +1064,12 @@ export class LioranDBAdminClient {
         status: u.enabled || u.is_active ? 'ACTIVE' : 'DISABLED',
         enabled: u.enabled ?? u.is_active ?? true,
         mustChangePassword: Boolean(u.must_change_password),
-        createdAt: u.created_at_ms ? new Date(u.created_at_ms).toISOString() : new Date().toISOString(),
-        updatedAt: u.updated_at_ms ? new Date(u.updated_at_ms).toISOString() : undefined,
+        createdAt: u.created_at_ms
+          ? new Date(u.created_at_ms).toISOString()
+          : new Date().toISOString(),
+        updatedAt: u.updated_at_ms
+          ? new Date(u.updated_at_ms).toISOString()
+          : undefined,
       };
     });
   }
@@ -756,8 +1095,12 @@ export class LioranDBAdminClient {
       status: u.enabled || u.is_active ? 'ACTIVE' : 'DISABLED',
       enabled: u.enabled ?? u.is_active ?? true,
       mustChangePassword: Boolean(u.must_change_password),
-      createdAt: u.created_at_ms ? new Date(u.created_at_ms).toISOString() : new Date().toISOString(),
-      updatedAt: u.updated_at_ms ? new Date(u.updated_at_ms).toISOString() : undefined,
+      createdAt: u.created_at_ms
+        ? new Date(u.created_at_ms).toISOString()
+        : new Date().toISOString(),
+      updatedAt: u.updated_at_ms
+        ? new Date(u.updated_at_ms).toISOString()
+        : undefined,
     };
   }
 
@@ -767,12 +1110,16 @@ export class LioranDBAdminClient {
    */
   public async createUser(params: CreateUserParams): Promise<CreateUserResult> {
     if (!params.username || !/^[a-zA-Z0-9_.-]{3,64}$/.test(params.username)) {
-      throw new LioranDBAdminError('Username must be 3-64 alphanumeric characters', { statusCode: 400 });
+      throw new LioranDBAdminError(
+        'Username must be 3-64 alphanumeric characters',
+        { statusCode: 400 },
+      );
     }
 
-    const inputRoles = params.roles && params.roles.length > 0
-      ? params.roles
-      : [params.role || 'read_write'];
+    const inputRoles =
+      params.roles && params.roles.length > 0
+        ? params.roles
+        : [params.role || 'read_write'];
 
     const roles = inputRoles.map(normalizeRole);
 
@@ -794,8 +1141,11 @@ export class LioranDBAdminClient {
       role: normalizeRole(user.role || roles[0]),
       roles: (user.roles || roles).map(normalizeRole),
       status: user.enabled || user.is_active ? 'ACTIVE' : 'DISABLED',
-      generatedPassword: response.generated_password || response.password || params.password,
-      createdAt: user.created_at_ms ? new Date(user.created_at_ms).toISOString() : new Date().toISOString(),
+      generatedPassword:
+        response.generated_password || response.password || params.password,
+      createdAt: user.created_at_ms
+        ? new Date(user.created_at_ms).toISOString()
+        : new Date().toISOString(),
     };
   }
 
@@ -803,13 +1153,18 @@ export class LioranDBAdminClient {
    * Resets a database user's password on the Rust server.
    * Path: POST /v1/admin/users/:id/reset-password
    */
-  public async resetUserPassword(userIdOrUsername: string, newPassword?: string): Promise<ResetPasswordResult> {
+  public async resetUserPassword(
+    userIdOrUsername: string,
+    newPassword?: string,
+  ): Promise<ResetPasswordResult> {
     let targetUserId = userIdOrUsername;
 
     // If username passed instead of user_id (which begins with usr_), lookup user_id
     if (!userIdOrUsername.startsWith('usr_')) {
       const users = await this.listUsers();
-      const match = users.find((u) => u.username.toLowerCase() === userIdOrUsername.toLowerCase());
+      const match = users.find(
+        (u) => u.username.toLowerCase() === userIdOrUsername.toLowerCase(),
+      );
       if (match && match.userId) {
         targetUserId = match.userId;
       }
@@ -841,7 +1196,9 @@ export class LioranDBAdminClient {
 
     if (!userIdOrUsername.startsWith('usr_')) {
       const users = await this.listUsers();
-      const match = users.find((u) => u.username.toLowerCase() === userIdOrUsername.toLowerCase());
+      const match = users.find(
+        (u) => u.username.toLowerCase() === userIdOrUsername.toLowerCase(),
+      );
       if (match && match.userId) {
         targetUserId = match.userId;
       }
@@ -863,7 +1220,9 @@ export class LioranDBAdminClient {
 
     if (!userIdOrUsername.startsWith('usr_')) {
       const users = await this.listUsers();
-      const match = users.find((u) => u.username.toLowerCase() === userIdOrUsername.toLowerCase());
+      const match = users.find(
+        (u) => u.username.toLowerCase() === userIdOrUsername.toLowerCase(),
+      );
       if (match && match.userId) {
         targetUserId = match.userId;
       }
@@ -885,7 +1244,9 @@ export class LioranDBAdminClient {
 
     if (!userIdOrUsername.startsWith('usr_')) {
       const users = await this.listUsers();
-      const match = users.find((u) => u.username.toLowerCase() === userIdOrUsername.toLowerCase());
+      const match = users.find(
+        (u) => u.username.toLowerCase() === userIdOrUsername.toLowerCase(),
+      );
       if (match && match.userId) {
         targetUserId = match.userId;
       }
@@ -924,8 +1285,16 @@ export class LioranDBAdminClient {
   /**
    * Triggers an immediate point-in-time backup on the Rust server.
    */
-  public async triggerBackup(): Promise<{ status: string; backupId?: string; sizeBytes?: number }> {
-    const res = await this.dispatch<{ backup_id?: string; status?: string; size_bytes?: number }>({
+  public async triggerBackup(): Promise<{
+    status: string;
+    backupId?: string;
+    sizeBytes?: number;
+  }> {
+    const res = await this.dispatch<{
+      backup_id?: string;
+      status?: string;
+      size_bytes?: number;
+    }>({
       path: '/v1/admin/backup/create',
       method: 'POST',
     });
@@ -967,8 +1336,17 @@ export class LioranDBAdminClient {
     });
 
     const user = credential?.user || credential || {};
-    const pass = credential?.password || credential?.new_generated_password || credential?.newGeneratedPassword || user?.password || '';
-    const username = credential?.username || credential?.root_username || user?.username || 'admin';
+    const pass =
+      credential?.password ||
+      credential?.new_generated_password ||
+      credential?.newGeneratedPassword ||
+      user?.password ||
+      '';
+    const username =
+      credential?.username ||
+      credential?.root_username ||
+      user?.username ||
+      'admin';
 
     return {
       userId: credential?.user_id || user?.user_id || user?.id,
@@ -1008,19 +1386,30 @@ export class LioranDBAdminClient {
       ['database_id', result?.database_id],
       ['database', result?.database || result?.database_name],
       ['username', result?.username || result?.user],
-    ].filter(([, value]) => typeof value !== 'string' || !value.trim()).map(([name]) => name);
+    ]
+      .filter(([, value]) => typeof value !== 'string' || !value.trim())
+      .map(([name]) => name);
     if (missingRequiredFields.length > 0) {
-      console.warn('[ControlPlane] Invalid provisioning response', JSON.stringify({
-        endpoint: this.endpoint,
-        httpStatus: 200,
-        requestId: this.lastRequestId,
-        fieldNames: result && typeof result === 'object' ? Object.keys(result as object).sort() : [],
-        missingRequiredFields,
-      }));
-      throw new LioranDBAdminError('Rust control plane returned an incomplete provisioning response.', {
-        code: 'INVALID_PROVISIONING_RESPONSE',
-        statusCode: 502,
-      });
+      console.warn(
+        '[ControlPlane] Invalid provisioning response',
+        JSON.stringify({
+          endpoint: this.endpoint,
+          httpStatus: 200,
+          requestId: this.lastRequestId,
+          fieldNames:
+            result && typeof result === 'object'
+              ? Object.keys(result as object).sort()
+              : [],
+          missingRequiredFields,
+        }),
+      );
+      throw new LioranDBAdminError(
+        'Rust control plane returned an incomplete provisioning response.',
+        {
+          code: 'INVALID_PROVISIONING_RESPONSE',
+          statusCode: 502,
+        },
+      );
     }
     return result;
   }
@@ -1045,7 +1434,10 @@ export class LioranDBAdminClient {
       params.confirmation !== instanceId &&
       params.confirmation !== this.instanceId
     ) {
-      throw new LioranDBResetError('Confirmation does not match instance name', { statusCode: 400 });
+      throw new LioranDBResetError(
+        'Confirmation does not match instance name',
+        { statusCode: 400 },
+      );
     }
 
     try {
@@ -1084,18 +1476,30 @@ export class LioranDBAdminClient {
         rootUsername: rootUser,
         newGeneratedRootPassword: rootPass,
         state: result?.state || 'Ready',
-        collectionsRemoved: result?.collections_removed !== undefined ? result.collections_removed : result?.collectionsRemoved,
-        documentsRemoved: result?.documents_removed !== undefined ? result.documents_removed : result?.documentsRemoved,
-        usersRemoved: result?.users_removed !== undefined ? result.users_removed : result?.usersRemoved,
+        collectionsRemoved:
+          result?.collections_removed !== undefined
+            ? result.collections_removed
+            : result?.collectionsRemoved,
+        documentsRemoved:
+          result?.documents_removed !== undefined
+            ? result.documents_removed
+            : result?.documentsRemoved,
+        usersRemoved:
+          result?.users_removed !== undefined
+            ? result.users_removed
+            : result?.usersRemoved,
         resetCompletedAt: new Date().toISOString(),
         status: 'ACTIVE',
         message: `Instance ${instanceId} was successfully wiped, sanitized, and reinitialized with fresh root credentials.`,
       };
     } catch (err: unknown) {
       if (err instanceof LioranDBResetError) throw err;
-      throw new LioranDBResetError(`Server reset operation failed: ${(err as Error).message}`, {
-        cause: err,
-      });
+      throw new LioranDBResetError(
+        `Server reset operation failed: ${(err as Error).message}`,
+        {
+          cause: err,
+        },
+      );
     }
   }
 
@@ -1112,7 +1516,9 @@ export class LioranDBAdminClient {
    * If the authoritative clean-state endpoint is not yet available, fails closed (returns isClean=false)
    * so that unverified nodes cannot be allocated to customers.
    */
-  public async verifyCleanState(expectedInstanceId?: string): Promise<CleanStateResult> {
+  public async verifyCleanState(
+    expectedInstanceId?: string,
+  ): Promise<CleanStateResult> {
     const reasons: string[] = [];
     let status: LioranDBServerStatus | undefined;
 
@@ -1120,26 +1526,48 @@ export class LioranDBAdminClient {
       status = await this.getServerStatus();
     } catch (err: unknown) {
       const errMsg = (err as Error).message || String(err);
-      const isAuthErr = err instanceof LioranDBAuthenticationError || err instanceof LioranDBForbiddenError;
+      const isAuthErr =
+        err instanceof LioranDBAuthenticationError ||
+        err instanceof LioranDBForbiddenError;
       return {
         isClean: false,
-        verificationStatus: isAuthErr ? 'AUTHENTICATION_FAILED' : 'COMMUNICATION_ERROR',
+        verificationStatus: isAuthErr
+          ? 'AUTHENTICATION_FAILED'
+          : 'COMMUNICATION_ERROR',
         reasons: [`Server health check probe failed: ${errMsg}`],
         reason: `Server health check probe failed: ${errMsg}`,
       };
     }
 
     // 1. Validate engine readiness
-    const stateUpper = String(status.state || status.status || '').toUpperCase();
-    const isEngineReady = stateUpper === 'READY' || stateUpper === 'ACTIVE' || stateUpper === 'OK' || stateUpper === 'HEALTHY';
+    const stateUpper = String(
+      status.state || status.status || '',
+    ).toUpperCase();
+    const isEngineReady =
+      stateUpper === 'READY' ||
+      stateUpper === 'ACTIVE' ||
+      stateUpper === 'OK' ||
+      stateUpper === 'HEALTHY';
     if (!isEngineReady) {
-      reasons.push(`Server status is '${status.status}' (state: '${status.state}'), engine is not in READY state`);
+      reasons.push(
+        `Server status is '${status.status}' (state: '${status.state}'), engine is not in READY state`,
+      );
     }
 
     // 2. Validate cloud instance identity
-    const targetExpectedId = expectedInstanceId || (this.instanceId && this.instanceId !== 'primary' ? this.instanceId : undefined);
-    if (targetExpectedId && status.instanceId && status.instanceId.toLowerCase() !== targetExpectedId.toLowerCase()) {
-      reasons.push(`Server instance identity mismatch: expected '${targetExpectedId}', received '${status.instanceId}'`);
+    const targetExpectedId =
+      expectedInstanceId ||
+      (this.instanceId && this.instanceId !== 'primary'
+        ? this.instanceId
+        : undefined);
+    if (
+      targetExpectedId &&
+      status.instanceId &&
+      status.instanceId.toLowerCase() !== targetExpectedId.toLowerCase()
+    ) {
+      reasons.push(
+        `Server instance identity mismatch: expected '${targetExpectedId}', received '${status.instanceId}'`,
+      );
     }
 
     // 3. Query authoritative clean-state endpoint (GET /v1/admin/instance/clean-state)
@@ -1153,13 +1581,21 @@ export class LioranDBAdminClient {
         timeoutMs: 8000,
       });
     } catch (err: unknown) {
-      if (err instanceof LioranDBNotFoundError || (err as any)?.statusCode === 404) {
+      if (
+        err instanceof LioranDBNotFoundError ||
+        (err as any)?.statusCode === 404
+      ) {
         cleanApiUnavailable = true;
-      } else if (err instanceof LioranDBAuthenticationError || err instanceof LioranDBForbiddenError) {
+      } else if (
+        err instanceof LioranDBAuthenticationError ||
+        err instanceof LioranDBForbiddenError
+      ) {
         return {
           isClean: false,
           verificationStatus: 'AUTHENTICATION_FAILED',
-          reasons: [`Authentication failed querying /v1/admin/instance/clean-state: ${(err as Error).message}`],
+          reasons: [
+            `Authentication failed querying /v1/admin/instance/clean-state: ${(err as Error).message}`,
+          ],
           reason: `Authentication failed querying clean-state endpoint: ${(err as Error).message}`,
           status,
           serverStatus: status,
@@ -1168,7 +1604,9 @@ export class LioranDBAdminClient {
         return {
           isClean: false,
           verificationStatus: 'COMMUNICATION_ERROR',
-          reasons: [`Failed to query authoritative clean-state endpoint: ${(err as Error).message}`],
+          reasons: [
+            `Failed to query authoritative clean-state endpoint: ${(err as Error).message}`,
+          ],
           reason: `Failed to query authoritative clean-state endpoint: ${(err as Error).message}`,
           status,
           serverStatus: status,
@@ -1184,7 +1622,8 @@ export class LioranDBAdminClient {
         reasons: [
           'Authoritative clean-state contract (GET /v1/admin/instance/clean-state) is not supported by this Rust engine build. Clean-state cannot be verified; allocation is withheld pending authoritative clean-state API implementation.',
         ],
-        reason: 'Authoritative clean-state contract unavailable on Rust server; verification pending.',
+        reason:
+          'Authoritative clean-state contract unavailable on Rust server; verification pending.',
         status,
         serverStatus: status,
         instanceId: status.instanceId,
@@ -1198,74 +1637,135 @@ export class LioranDBAdminClient {
     }
 
     // 4. Validate authoritative clean-state contract response
-    if (targetExpectedId && cleanData.instance_id && cleanData.instance_id.toLowerCase() !== targetExpectedId.toLowerCase()) {
-      reasons.push(`Clean-state instance identity mismatch: expected '${targetExpectedId}', received '${cleanData.instance_id}'`);
+    if (
+      targetExpectedId &&
+      cleanData.instance_id &&
+      cleanData.instance_id.toLowerCase() !== targetExpectedId.toLowerCase()
+    ) {
+      reasons.push(
+        `Clean-state instance identity mismatch: expected '${targetExpectedId}', received '${cleanData.instance_id}'`,
+      );
     }
 
     const isVerificationComplete =
       cleanData.verification?.complete !== undefined
         ? cleanData.verification.complete
         : cleanData.verification_complete !== undefined
-        ? cleanData.verification_complete
-        : true;
+          ? cleanData.verification_complete
+          : true;
 
     if (isVerificationComplete === false) {
-      reasons.push('Clean-state verification completeness check failed (marked incomplete by server)');
+      reasons.push(
+        'Clean-state verification completeness check failed (marked incomplete by server)',
+      );
     }
 
     if (cleanData.verification?.checks) {
       const checks = cleanData.verification.checks;
       if (Array.isArray(checks)) {
         for (const check of checks) {
-          if (typeof check === 'string' && (check.toLowerCase().includes('fail') || check.toLowerCase().includes('error'))) {
+          if (
+            typeof check === 'string' &&
+            (check.toLowerCase().includes('fail') ||
+              check.toLowerCase().includes('error'))
+          ) {
             reasons.push(`Verification check failed: ${check}`);
           }
         }
       } else if (typeof checks === 'object') {
         for (const [chkName, chkVal] of Object.entries(checks)) {
-          if (chkVal === false || (typeof chkVal === 'string' && (chkVal.toLowerCase().includes('fail') || chkVal.toLowerCase().includes('error')))) {
+          if (
+            chkVal === false ||
+            (typeof chkVal === 'string' &&
+              (chkVal.toLowerCase().includes('fail') ||
+                chkVal.toLowerCase().includes('error')))
+          ) {
             reasons.push(`Verification check '${chkName}' failed: ${chkVal}`);
           }
         }
       }
     }
 
-    const rawEngineState = cleanData.engine_state || cleanData.engine_readiness || cleanData.state || '';
+    const rawEngineState =
+      cleanData.engine_state ||
+      cleanData.engine_readiness ||
+      cleanData.state ||
+      '';
     const cleanEngineState = String(rawEngineState).toUpperCase();
-    if (cleanEngineState && !['READY', 'ACTIVE', 'OK', 'HEALTHY', 'TRUE'].includes(cleanEngineState)) {
-      reasons.push(`Clean-state reported engine is not ready: '${cleanEngineState}'`);
+    if (
+      cleanEngineState &&
+      !['READY', 'ACTIVE', 'OK', 'HEALTHY', 'TRUE'].includes(cleanEngineState)
+    ) {
+      reasons.push(
+        `Clean-state reported engine is not ready: '${cleanEngineState}'`,
+      );
     }
 
     // Check customer-owned resources
-    if (cleanData.customer_database_count !== undefined && cleanData.customer_database_count > 0) {
-      reasons.push(`Residual customer databases detected (${cleanData.customer_database_count})`);
+    if (
+      cleanData.customer_database_count !== undefined &&
+      cleanData.customer_database_count > 0
+    ) {
+      reasons.push(
+        `Residual customer databases detected (${cleanData.customer_database_count})`,
+      );
     }
 
-    if (cleanData.customer_collection_count !== undefined && cleanData.customer_collection_count > 0) {
-      reasons.push(`Residual customer collections detected (${cleanData.customer_collection_count})`);
+    if (
+      cleanData.customer_collection_count !== undefined &&
+      cleanData.customer_collection_count > 0
+    ) {
+      reasons.push(
+        `Residual customer collections detected (${cleanData.customer_collection_count})`,
+      );
     }
 
-    if (cleanData.customer_document_count !== undefined && cleanData.customer_document_count > 0) {
-      reasons.push(`Residual customer documents detected (${cleanData.customer_document_count})`);
+    if (
+      cleanData.customer_document_count !== undefined &&
+      cleanData.customer_document_count > 0
+    ) {
+      reasons.push(
+        `Residual customer documents detected (${cleanData.customer_document_count})`,
+      );
     }
 
-    if (cleanData.customer_user_count !== undefined && cleanData.customer_user_count > 0) {
-      reasons.push(`Residual customer users detected (${cleanData.customer_user_count})`);
+    if (
+      cleanData.customer_user_count !== undefined &&
+      cleanData.customer_user_count > 0
+    ) {
+      reasons.push(
+        `Residual customer users detected (${cleanData.customer_user_count})`,
+      );
     }
 
     if (cleanData.residual_customer_resources) {
-      const formattedResiduals = formatResidualCustomerResources(cleanData.residual_customer_resources);
+      const formattedResiduals = formatResidualCustomerResources(
+        cleanData.residual_customer_resources,
+      );
       if (formattedResiduals.length > 0) {
-        reasons.push(`Residual customer resources reported: ${formattedResiduals.join(', ')}`);
+        reasons.push(
+          `Residual customer resources reported: ${formattedResiduals.join(', ')}`,
+        );
       }
     }
 
-    if (Array.isArray(cleanData.failure_reasons) && cleanData.failure_reasons.length > 0) {
-      reasons.push(...cleanData.failure_reasons.map((r) => (typeof r === 'string' ? r : formatResidualResourceItem(r))));
+    if (
+      Array.isArray(cleanData.failure_reasons) &&
+      cleanData.failure_reasons.length > 0
+    ) {
+      reasons.push(
+        ...cleanData.failure_reasons.map((r) =>
+          typeof r === 'string' ? r : formatResidualResourceItem(r),
+        ),
+      );
     }
 
     if (Array.isArray(cleanData.reasons) && cleanData.reasons.length > 0) {
-      reasons.push(...cleanData.reasons.map((r) => (typeof r === 'string' ? r : formatResidualResourceItem(r))));
+      reasons.push(
+        ...cleanData.reasons.map((r) =>
+          typeof r === 'string' ? r : formatResidualResourceItem(r),
+        ),
+      );
     }
 
     if (cleanData.is_clean !== true) {
@@ -1278,7 +1778,13 @@ export class LioranDBAdminClient {
     if (!isClean) {
       if (reasons.some((r) => r.toLowerCase().includes('mismatch'))) {
         verificationStatus = 'IDENTITY_MISMATCH';
-      } else if (reasons.some((r) => r.toLowerCase().includes('not ready') || r.toLowerCase().includes('readiness'))) {
+      } else if (
+        reasons.some(
+          (r) =>
+            r.toLowerCase().includes('not ready') ||
+            r.toLowerCase().includes('readiness'),
+        )
+      ) {
         verificationStatus = 'ENGINE_NOT_READY';
       } else if (reasons.some((r) => r.toLowerCase().includes('incomplete'))) {
         verificationStatus = 'VERIFICATION_INCOMPLETE';
@@ -1347,7 +1853,10 @@ export class LioranDBAdminClient {
         // Use the live Rust identity for reset requests. This is important for
         // legacy hosting records whose serverIdentity was never persisted.
         if (preStatus.instanceId) targetId = preStatus.instanceId;
-        preResetMemoryBytes = preStatus.memoryBytesUsed !== undefined ? preStatus.memoryBytesUsed : preStatus.storageBytes;
+        preResetMemoryBytes =
+          preStatus.memoryBytesUsed !== undefined
+            ? preStatus.memoryBytesUsed
+            : preStatus.storageBytes;
         preCollections = preStatus.collectionCount || 0;
         preDocuments = preStatus.documentCount || 0;
         preUsers = preStatus.userCount || 0;
@@ -1362,7 +1871,10 @@ export class LioranDBAdminClient {
           residualCustomerUserCount: preUsers,
         });
       } catch (preErr) {
-        console.warn(`[ControlPlane] Pre-cleanup inspection notice on ${targetId}:`, (preErr as Error).message);
+        console.warn(
+          `[ControlPlane] Pre-cleanup inspection notice on ${targetId}:`,
+          (preErr as Error).message,
+        );
       }
 
       logCleanupStage({
@@ -1414,10 +1926,17 @@ export class LioranDBAdminClient {
 
       // Stage 4: wait for the engine to finish restarting, then verify health.
       // A reset acknowledgement is not itself proof that the node is reusable.
-      const postStatus = await this.waitForReady({ attempts: 8, delayMs: 1000 });
+      const postStatus = await this.waitForReady({
+        attempts: 8,
+        delayMs: 1000,
+      });
       const cleanState = await this.verifyCleanState(targetId);
       if (!cleanState.isClean || cleanState.verificationComplete === false) {
-        throw new LioranDBResetError(cleanState.reason || 'Rust control plane did not verify a clean node after reset.', { statusCode: 409 });
+        throw new LioranDBResetError(
+          cleanState.reason ||
+            'Rust control plane did not verify a clean node after reset.',
+          { statusCode: 409 },
+        );
       }
 
       logCleanupStage({
@@ -1429,16 +1948,28 @@ export class LioranDBAdminClient {
       });
 
       // Post-cleanup memory inspection
-      postResetMemoryBytes = postStatus.memoryBytesUsed !== undefined ? postStatus.memoryBytesUsed : postStatus.storageBytes;
+      postResetMemoryBytes =
+        postStatus.memoryBytesUsed !== undefined
+          ? postStatus.memoryBytesUsed
+          : postStatus.storageBytes;
 
       const reclaimedMemoryBytes =
         preResetMemoryBytes !== undefined && postResetMemoryBytes !== undefined
           ? Math.max(0, preResetMemoryBytes - postResetMemoryBytes)
           : undefined;
 
-      const collectionsRemoved = resetResult.collectionsRemoved !== undefined ? resetResult.collectionsRemoved : preCollections;
-      const documentsRemoved = resetResult.documentsRemoved !== undefined ? resetResult.documentsRemoved : preDocuments;
-      const usersRemoved = resetResult.usersRemoved !== undefined ? resetResult.usersRemoved : preUsers;
+      const collectionsRemoved =
+        resetResult.collectionsRemoved !== undefined
+          ? resetResult.collectionsRemoved
+          : preCollections;
+      const documentsRemoved =
+        resetResult.documentsRemoved !== undefined
+          ? resetResult.documentsRemoved
+          : preDocuments;
+      const usersRemoved =
+        resetResult.usersRemoved !== undefined
+          ? resetResult.usersRemoved
+          : preUsers;
 
       return {
         success: true,
@@ -1471,4 +2002,3 @@ export class LioranDBAdminClient {
     }
   }
 }
-
