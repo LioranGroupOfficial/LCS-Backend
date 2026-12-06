@@ -224,11 +224,31 @@ export function normalizeRole(role?: string): string {
     return 'write_only';
   if (
     normalized === 'admin' ||
-    normalized === 'dbadmin' ||
     normalized === 'superadmin'
   )
     return 'admin';
+  if (normalized === 'dbadmin' || normalized === 'databaseadmin') {
+    return 'database_admin';
+  }
   return role || 'read_write';
+}
+
+export const CUSTOMER_DATABASE_ROLES = [
+  'database_admin',
+  'read_write',
+  'read_only',
+  'write_only',
+] as const;
+
+export function assertCustomerDatabaseRole(role?: string): string {
+  const normalized = normalizeRole(role || 'read_write');
+  if (!CUSTOMER_DATABASE_ROLES.includes(normalized as (typeof CUSTOMER_DATABASE_ROLES)[number])) {
+    throw new LioranDBAdminError(
+      'Only database-scoped customer roles may be assigned to allocation users.',
+      { code: 'INVALID_CUSTOMER_DATABASE_ROLE', statusCode: 400 },
+    );
+  }
+  return normalized;
 }
 
 export class LioranDBAdminClient {
@@ -1124,7 +1144,7 @@ export class LioranDBAdminClient {
         ? params.roles
         : [params.role || 'read_write'];
 
-    const roles = inputRoles.map(normalizeRole);
+    const roles = inputRoles.map(assertCustomerDatabaseRole);
 
     const response = await this.dispatch<any>({
       path: '/v1/admin/users',
@@ -1146,6 +1166,40 @@ export class LioranDBAdminClient {
       status: user.enabled || user.is_active ? 'ACTIVE' : 'DISABLED',
       generatedPassword:
         response.generated_password || response.password || params.password,
+      createdAt: user.created_at_ms
+        ? new Date(user.created_at_ms).toISOString()
+        : new Date().toISOString(),
+    };
+  }
+
+  /** Assigns database-scoped roles without exposing platform administrator roles. */
+  public async assignUserRole(
+    userIdOrUsername: string,
+    role: string,
+  ): Promise<CreateUserResult> {
+    const scopedRole = assertCustomerDatabaseRole(role);
+    let targetUserId = userIdOrUsername;
+    if (!userIdOrUsername.startsWith('usr_')) {
+      const users = await this.listUsers();
+      const match = users.find(
+        (u) => u.username.toLowerCase() === userIdOrUsername.toLowerCase(),
+      );
+      if (match?.userId) targetUserId = match.userId;
+    }
+    const response = await this.dispatch<any>({
+      path: `/v1/admin/users/${encodeURIComponent(targetUserId)}/roles`,
+      method: 'PATCH',
+      body: { roles: [scopedRole] },
+    });
+    const user = response.user || response;
+    const roles = (user.roles || [user.role || scopedRole]).map(normalizeRole);
+    return {
+      userId: user.user_id || user.id || user.userId || targetUserId,
+      username: user.username,
+      role: normalizeRole(user.role || roles[0] || scopedRole),
+      roles,
+      status: user.enabled || user.is_active ? 'ACTIVE' : 'DISABLED',
+      generatedPassword: undefined,
       createdAt: user.created_at_ms
         ? new Date(user.created_at_ms).toISOString()
         : new Date().toISOString(),
@@ -1377,7 +1431,7 @@ export class LioranDBAdminClient {
         database: params.database,
         username: params.username,
         password: params.password,
-        roles: params.roles || ['read_write'],
+        roles: params.roles || ['database_admin'],
         must_change_password: params.mustChangePassword ?? false,
       },
       idempotencyKey: params.idempotencyKey,

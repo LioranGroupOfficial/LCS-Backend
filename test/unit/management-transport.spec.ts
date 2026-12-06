@@ -1,4 +1,4 @@
-import { LioranDBAdminClient } from '../../src/integrations/liorandb-admin/client';
+import { LioranDBAdminClient, normalizeRole } from '../../src/integrations/liorandb-admin/client';
 import { normalizeControlPlaneUrl } from '../../src/integrations/liorandb-admin/url';
 
 describe('management transport boundary', () => {
@@ -12,6 +12,29 @@ describe('management transport boundary', () => {
     expect(() => normalizeControlPlaneUrl('lwp://cx17.liorandb.com')).toThrow(
       'Only',
     );
+  });
+
+  it('provisions the database-scoped administrator role and rejects platform admin', async () => {
+    expect(normalizeRole('dbAdmin')).toBe('database_admin');
+    const originalFetch = global.fetch;
+    let requestBody: any;
+    global.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      requestBody = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({
+        request_id: '1',
+        data: { user: { user_id: 'usr_1', username: 'admin', role: 'database_admin', roles: ['database_admin'], enabled: true } },
+        error: null,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    try {
+      const client = new LioranDBAdminClient({ endpoint: 'https://node.manage.db.liorandb.com', controlPlaneToken: 'token' });
+      const created = await client.createUser({ username: 'admin', role: 'database_admin' });
+      expect(requestBody.roles).toEqual(['database_admin']);
+      expect(created.role).toBe('database_admin');
+      await expect(client.createUser({ username: 'unsafe', role: 'admin' })).rejects.toThrow('database-scoped');
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 
   it('verifies customer authentication, visibility, and collection permissions over REST', async () => {

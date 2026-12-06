@@ -191,6 +191,7 @@ export interface LioranDBServerStatus {
 }
 
 export type DatabaseUserRole =
+  | 'database_admin'
   | 'read_write'
   | 'read_only'
   | 'write_only'
