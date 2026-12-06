@@ -75,6 +75,92 @@ export interface DeploymentResult {
   error?: string;
 }
 
+type DataTransport = 'grpc' | 'http';
+
+interface ProvisioningConnectionMetadata {
+  http_endpoint?: string;
+  grpc_endpoint?: string;
+  tls_mode?: string;
+}
+
+export function selectProvisioningDataEndpoint(connection?: ProvisioningConnectionMetadata): {
+  transport: DataTransport;
+  endpoint: string;
+  tls: boolean;
+} {
+  const grpcEndpoint = connection?.grpc_endpoint?.trim();
+  const httpEndpoint = connection?.http_endpoint?.trim();
+  const endpoint = grpcEndpoint || httpEndpoint;
+  if (!endpoint) {
+    throw new Error('Provisioning response did not include a supported HTTP or gRPC endpoint.');
+  }
+
+  const transport: DataTransport = grpcEndpoint ? 'grpc' : 'http';
+  const tlsMode = connection?.tls_mode?.trim().toLowerCase() || '';
+  const tls = tlsMode
+    ? !/(^|[^a-z])(disabled|plain|plaintext|insecure|false)([^a-z]|$)/i.test(tlsMode)
+    : endpoint.startsWith('https://');
+
+  return { transport, endpoint, tls };
+}
+
+interface ReadinessResponseDiagnostics {
+  transport: 'http' | 'grpc' | 'lwp';
+  operation: string;
+  ok: boolean;
+  httpStatus?: number;
+  requestId?: string;
+  contentType?: string;
+  contentLength?: string;
+}
+
+function logReadinessFailureDiagnostics(params: {
+  endpoint: string;
+  database: string;
+  selectedTransport: DataTransport;
+  tls: boolean;
+  error: unknown;
+  response?: ReadinessResponseDiagnostics;
+}): void {
+  const error = params.error && typeof params.error === 'object' ? params.error as Record<string, unknown> : {};
+  const response = params.response;
+  const contentType = response?.contentType || 'missing';
+  const contentLength = response?.contentLength && /^\d+$/.test(response.contentLength)
+    ? Number(response.contentLength)
+    : undefined;
+  const actualResponseFormat = params.selectedTransport === 'grpc'
+    ? 'binary gRPC response'
+    : contentLength === 0
+      ? 'empty body'
+      : /html/i.test(contentType)
+        ? 'HTML/proxy response'
+        : /json/i.test(contentType)
+          ? (error.detail === 'LioranDB returned malformed JSON.' ? 'incompatible or malformed JSON' : 'JSON')
+          : /text/i.test(contentType)
+            ? 'plain text'
+            : contentType === 'missing'
+              ? 'unknown body format'
+              : 'binary data';
+
+  console.warn('[Provisioning] Readiness request diagnostics', JSON.stringify({
+    method: 'GET',
+    endpointPath: `/v1/databases/${encodeURIComponent(params.database)}/collections`,
+    endpointHost: (() => { try { return new URL(params.endpoint.includes('://') ? params.endpoint : `http://${params.endpoint}`).host; } catch { return '[invalid-endpoint]'; } })(),
+    httpStatus: response?.httpStatus ?? error.httpStatus ?? 'unavailable',
+    contentType,
+    responseBodyLength: contentLength ?? 'unavailable',
+    expectedResponseFormat: params.selectedTransport === 'grpc' ? 'binary gRPC data response' : 'JSON API envelope',
+    actualResponseFormat,
+    selectedTransport: params.selectedTransport,
+    tls: params.tls,
+    authentication: 'Bearer [REDACTED] / credential login handled by driver',
+    requestPayload: 'none for collection-list request',
+    requestId: response?.requestId || error.requestId || 'unavailable',
+    errorCode: typeof error.code === 'string' ? error.code : 'unknown',
+    errorDetail: typeof error.detail === 'string' ? error.detail : 'unavailable',
+  }));
+}
+
 export interface CredentialResult {
   success: boolean;
   temporaryPassword?: string;
@@ -170,15 +256,13 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
       // The Rust contract advertises the usable endpoints explicitly. A bare
       // liorandb:// URI is LWP in driver v2, so the chosen transport must be
       // carried alongside the URI and passed explicitly at every connect call.
-      const transport: 'grpc' | 'http' = provisioned.connection?.grpc_endpoint ? 'grpc' : 'http';
-      const endpoint = transport === 'grpc'
-        ? provisioned.connection?.grpc_endpoint
-        : provisioned.connection?.http_endpoint;
-      if (!endpoint) throw new Error('Provisioning response did not include a supported HTTP or gRPC endpoint.');
+      const selectedEndpoint = selectProvisioningDataEndpoint(provisioned.connection);
+      const transport = selectedEndpoint.transport;
+      const endpoint = selectedEndpoint.endpoint;
       const endpointUrl = new URL(endpoint.includes('://') ? endpoint : `http://${endpoint}`);
 
       // 4. Construct canonical native LioranDB connection URI
-      const isTls = node.protocol === 'https';
+      const isTls = selectedEndpoint.tls;
       const nativeUri = buildLioranDBConnectionUri({
         username: effectiveUsername,
         password: customerPassword,
@@ -203,9 +287,7 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         lifecycleState: provisioned.lifecycle_state,
         databaseName,
         tlsMode: provisioned.connection?.tls_mode,
-        tls: provisioned.connection?.tls_mode
-          ? /production|secure|tls/i.test(provisioned.connection.tls_mode)
-          : node.protocol === 'https',
+        tls: selectedEndpoint.tls,
         serverVersion: status.version,
         nativeConnectionUri: nativeUri,
         generatedPassword: customerPassword,
@@ -1212,9 +1294,10 @@ export async function allocateAndProvisionInstance(
     plan.id === 'connexus_internal';
 
   if (!isMockProvider) {
+    let readinessResponse: ReadinessResponseDiagnostics | undefined;
     try {
       const { LioranDBClient } = await import('@liorandb/driver');
-      const testClient = await LioranDBClient.connect(deploymentResult.nativeConnectionUri, {
+      const testClient = new LioranDBClient(deploymentResult.nativeConnectionUri, {
         transport: deploymentResult.transport || 'grpc',
         tls: deploymentResult.tls,
         allowHttpFallback: false,
@@ -1223,6 +1306,18 @@ export async function allocateAndProvisionInstance(
         requestTimeoutMS: 10000,
         maxRetries: 2,
       });
+      testClient.setResponseObserver((diagnostics) => {
+        readinessResponse = {
+          transport: diagnostics.transport,
+          operation: diagnostics.operation,
+          ok: diagnostics.ok,
+          httpStatus: diagnostics.httpStatus,
+          requestId: diagnostics.requestId,
+          contentType: diagnostics.headers.get('content-type') || undefined,
+          contentLength: diagnostics.headers.get('content-length') || undefined,
+        };
+      });
+      await testClient.connect();
 
       try {
         if (!testClient.isConnected()) {
@@ -1241,6 +1336,14 @@ export async function allocateAndProvisionInstance(
       }
     } catch (readinessErr: unknown) {
       const readMsg = readinessErr instanceof Error ? readinessErr.message : String(readinessErr);
+      logReadinessFailureDiagnostics({
+        endpoint: deploymentResult.grpcEndpoint || deploymentResult.httpEndpoint || deploymentResult.connectionHost || 'unknown',
+        database: targetDbName,
+        selectedTransport: deploymentResult.transport || 'grpc',
+        tls: deploymentResult.tls === true,
+        error: readinessErr,
+        response: readinessResponse,
+      });
       const failReason = `${reservedNode.name} unavailable: reset required.`;
       provisioningLog(operationId, 'READINESS_FAILED', { instanceId: instance._id.toString(), nodeId: reservedNode._id.toString(), failureReason: readMsg });
       const rollback = await client.purgeAndResetTenant({ instanceId: reservedNode.serverIdentity || 'primary', expectedInstanceName: reservedNode.name, nodeId: reservedNode._id.toString() }).catch((error) => ({ success: false, error: error instanceof Error ? error.message : String(error) }));
@@ -1486,9 +1589,10 @@ export async function provisionInstance(
     instance.planId === 'connexus_internal';
 
   if (!isMockProvider) {
+    let readinessResponse: ReadinessResponseDiagnostics | undefined;
     try {
       const { LioranDBClient } = await import('@liorandb/driver');
-      const testClient = await LioranDBClient.connect(deploymentResult.nativeConnectionUri, {
+      const testClient = new LioranDBClient(deploymentResult.nativeConnectionUri, {
         transport: deploymentResult.transport || 'grpc',
         tls: deploymentResult.tls,
         allowHttpFallback: false,
@@ -1497,6 +1601,18 @@ export async function provisionInstance(
         requestTimeoutMS: 10000,
         maxRetries: 2,
       });
+      testClient.setResponseObserver((diagnostics) => {
+        readinessResponse = {
+          transport: diagnostics.transport,
+          operation: diagnostics.operation,
+          ok: diagnostics.ok,
+          httpStatus: diagnostics.httpStatus,
+          requestId: diagnostics.requestId,
+          contentType: diagnostics.headers.get('content-type') || undefined,
+          contentLength: diagnostics.headers.get('content-length') || undefined,
+        };
+      });
+      await testClient.connect();
 
       try {
         if (!testClient.isConnected()) {
@@ -1515,6 +1631,14 @@ export async function provisionInstance(
       }
     } catch (readinessErr: unknown) {
       const errMessage = readinessErr instanceof Error ? readinessErr.message : String(readinessErr);
+      logReadinessFailureDiagnostics({
+        endpoint: deploymentResult.grpcEndpoint || deploymentResult.httpEndpoint || deploymentResult.connectionHost || 'unknown',
+        database: databaseName,
+        selectedTransport: deploymentResult.transport || 'grpc',
+        tls: deploymentResult.tls === true,
+        error: readinessErr,
+        response: readinessResponse,
+      });
       const failReason = `${node.name} unavailable: reset required.`;
       instance.status = 'FAILED';
       instance.adminNotes = `Readiness check failed: ${errMessage}`;
