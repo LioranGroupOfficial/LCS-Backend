@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { connectToDatabase, BillingInterval, ManagedDatabase, User } from '../../database';
-import { decrypt, encrypt } from '../../common/crypto';
+import { connectToDatabase, BillingInterval, ManagedDatabase, StudioHandoff, User } from '../../database';
+import { decrypt, encrypt, sha256 } from '../../common/crypto';
 import { createAuditLog } from '../../common/audit';
 import { createNotification } from '../notifications/notifications.service';
 import { AccountVerifiedGuard } from '../../common/guards/auth.guards';
@@ -14,6 +14,8 @@ import { calculateInstanceUsage, getCurrentMonthPeriod } from '../billing/billin
 import { buildLioranDBConnectionUri, buildStudioConnectionUri, parseLioranDBConnectionUri } from '../../integrations/liorandb-admin/uri';
 import { getSharedRecordLogicalDatabaseName, getSharedTenantLogicalDatabaseName } from '../../integrations/liorandb-admin/shared-hosting';
 import { pageResult, parsePageParams } from '../../common/http/pagination';
+import { LioranDBAdminClient } from '../../integrations/liorandb-admin/client';
+import { encryptStudioHandoff } from '../studio/studio-handoff';
 
 @Controller('api/instances')
 @UseGuards(AccountVerifiedGuard)
@@ -99,7 +101,7 @@ export class InstancesController {
     if (!instance) return this.status(res, 404, { error: 'Database instance not found.' });
     const plan = PLANS[instance.planId] || { name: instance.planId, hourlyRatePaise: instance.hourlyRatePaise || 100 };
     const calc = calculateInstanceUsage(instance as any, getCurrentMonthPeriod());
-    return { instance: { id: instance._id.toString(), name: instance.name, planId: instance.planId, planName: plan.name, hourlyRatePaise: instance.hourlyRatePaise || plan.hourlyRatePaise || 100, hourlyRateFormatted: `${formatPaiseToInr(instance.hourlyRatePaise || plan.hourlyRatePaise || 100)}/hr`, status: instance.status, host: instance.host, port: instance.port, databaseName: instance.planId === 'free' || instance.type === 'shared' ? getSharedRecordLogicalDatabaseName(instance) : instance.databaseName, username: instance.username, backupEnabled: Boolean(instance.backupEnabled), billingStartedAt: instance.billingStartedAt ? new Date(instance.billingStartedAt).toISOString() : null, currentEstimatedUsagePaise: calc.totalPaise, currentEstimatedHours: calc.billableHours, couponCode: instance.couponCode, couponDiscountPercentage: instance.couponDiscountPercentage, databaseUsers: (instance.databaseUsers || []).map((u) => ({ username: u.username, createdAt: u.createdAt })), createdAt: instance.createdAt ? new Date(instance.createdAt).toISOString() : new Date().toISOString() } };
+    return { instance: { id: instance._id.toString(), name: instance.name, planId: instance.planId, planName: plan.name, hourlyRatePaise: instance.hourlyRatePaise || plan.hourlyRatePaise || 100, hourlyRateFormatted: `${formatPaiseToInr(instance.hourlyRatePaise || plan.hourlyRatePaise || 100)}/hr`, status: instance.status, type: instance.type, host: instance.host, port: instance.port, databaseName: instance.planId === 'free' || instance.type === 'shared' ? getSharedRecordLogicalDatabaseName(instance) : instance.databaseName, username: instance.username, serverHealth: instance.serverHealth, provisionedAt: instance.provisionedAt ? new Date(instance.provisionedAt).toISOString() : null, hostingNodeId: instance.hostingNodeId?.toString(), sharedTenantId: instance.sharedTenantId, providerDeploymentId: instance.providerDeploymentId, backupEnabled: Boolean(instance.backupEnabled), billingStartedAt: instance.billingStartedAt ? new Date(instance.billingStartedAt).toISOString() : null, currentEstimatedUsagePaise: calc.totalPaise, currentEstimatedHours: calc.billableHours, couponCode: instance.couponCode, couponDiscountPercentage: instance.couponDiscountPercentage, databaseUsers: (instance.databaseUsers || []).map((u) => ({ username: u.username, createdAt: u.createdAt })), createdAt: instance.createdAt ? new Date(instance.createdAt).toISOString() : new Date().toISOString() } };
   }
 
   @Delete(':id')
@@ -132,10 +134,31 @@ export class InstancesController {
     if (req.authUser!.role !== 'admin' && inst.customerId.toString() !== req.authUser!.userId && inst.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' });
     const databaseName = inst.planId === 'free' || inst.type === 'shared' ? getSharedRecordLogicalDatabaseName(inst) : inst.databaseName;
     let uri = ''; if (inst.encryptedConnectionUri) { try { uri = decrypt(inst.encryptedConnectionUri); const parsed = parseLioranDBConnectionUri(uri); if (parsed.username && parsed.password !== undefined) uri = buildLioranDBConnectionUri({ scheme: parsed.scheme, username: parsed.username, password: parsed.password, host: inst.host || parsed.host, port: inst.port || parsed.port, database: databaseName, tls: parsed.tls, transport: parsed.transport, allowHttpFallback: parsed.allowHttpFallback, appName: parsed.appName, authSource: parsed.authSource }); } catch { uri = ''; } }
-    if (!uri) uri = buildLioranDBConnectionUri({ username: inst.username || 'admin', password: '••••••••', host: inst.host || '127.0.0.1', port: inst.port || 27018, database: databaseName, scheme: inst.port === 443 || inst.port === 8443 ? 'liorandb+https' : 'liorandb', tls: inst.port === 443 || inst.port === 8443, transport: 'auto', allowHttpFallback: true });
+    if (!uri) return this.status(res, 409, { error: 'The customer connection credentials are not available yet.' });
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate'); res.setHeader('Pragma', 'no-cache'); res.setHeader('Expires', '0');
     await createAuditLog({ actorId: req.authUser!.userId, actorRole: req.authUser!.role, action: 'CREDENTIALS_REVEALED', entityType: 'ManagedDatabase', entityId: id });
     return { success: true, connectionUri: uri, host: inst.host, port: inst.port, grpcUrl: inst.grpcUrl, grpcPort: inst.grpcPort, databaseName, username: inst.username, serverVersion: inst.serverVersion };
+  }
+
+  @Get(':id/metrics')
+  async metrics(@Req() req: Request, @Param('id') id: string, @Res({ passthrough: true }) res: Response) {
+    await connectToDatabase();
+    const instance = await ManagedDatabase.findOne({ _id: id, $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }] }).lean();
+    if (!instance) return this.status(res, 404, { error: 'Database instance not found.' });
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    if (!['ACTIVE', 'RUNNING'].includes(instance.status)) return this.status(res, 409, { error: 'Live metrics are unavailable while this database is not running.' });
+
+    if (instance.planId === 'free' || instance.type === 'shared') {
+      const tenantId = instance.sharedTenantId || instance.providerDeploymentId;
+      if (!tenantId) return this.status(res, 409, { error: 'Shared allocation identity is unavailable.' });
+      const owned = await this.sharedHosting.getOwned(req.authUser!.userId, tenantId, true);
+      if (!owned.usage) return this.status(res, 503, { error: 'Live tenant metrics are unavailable.' });
+      return { metrics: { scope: 'tenant', health: instance.serverHealth || 'UNKNOWN', availability: owned.tenant.status, storageBytes: owned.usage.storage_used_bytes, readThroughput: owned.usage.reads_total, writeThroughput: owned.usage.writes_total, activeRequests: owned.usage.active_requests, measuredAt: new Date(owned.usage.measured_at_unix_ms).toISOString(), freshness: owned.usage.freshness, databaseCount: null, collectionCount: null, documentCount: null, memoryBytesUsed: null, activeConnections: null, uptimeSeconds: null, engineVersion: null, latencyMs: null } };
+    }
+
+    const status = await LioranDBAdminClient.forInstanceAsync(instance).then((client) => client.getServerStatus({ timeoutMs: 3000, retries: 0 }));
+    return { metrics: { scope: 'instance', health: status.status, availability: status.state, storageBytes: status.storageBytes, memoryBytesUsed: status.memoryBytesUsed ?? null, databaseCount: status.databaseCount, collectionCount: status.collectionCount, documentCount: status.documentCount ?? null, activeConnections: status.activeConnections ?? null, uptimeSeconds: status.uptimeSeconds, engineVersion: status.version, readThroughput: null, writeThroughput: null, activeRequests: null, latencyMs: null, measuredAt: new Date().toISOString(), freshness: 'control_plane_status' } };
   }
 
   @Get(':id/users')
@@ -161,7 +184,27 @@ export class InstancesController {
 
   @Post(':id/studio-handoff')
   async studioHandoff(@Req() req: Request, @Param('id') id: string, @Res({ passthrough: true }) res: Response) {
-    await connectToDatabase(); const instance = await ManagedDatabase.findOne({ _id: id, $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }] }).lean(); if (!instance) return this.status(res, 404, { error: 'Database instance not found.' }); if (!['ACTIVE', 'RUNNING'].includes(instance.status)) return this.status(res, 409, { error: 'Studio is available only for an active database.' }); if (!instance.encryptedConnectionUri) return this.status(res, 409, { error: 'The database connection is not ready.' }); const databaseName = instance.planId === 'free' || instance.type === 'shared' ? getSharedRecordLogicalDatabaseName(instance) : instance.databaseName; const uri = decrypt(instance.encryptedConnectionUri); const studioUri = buildStudioConnectionUri({ allocatedUri: uri, databaseName, authenticationHost: instance.host || '', authenticationPort: instance.port || 0 }); const url = new URL('https://studio.liorandb.com/'); url.searchParams.set('uri', studioUri); url.searchParams.set('databaseName', databaseName); res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer'); return { url: url.toString() };
+    await connectToDatabase();
+    const instance = await ManagedDatabase.findOne({ _id: id, $or: [{ customerId: req.authUser!.userId }, { userId: req.authUser!.userId }] }).lean();
+    if (!instance) return this.status(res, 404, { error: 'Database instance not found.' });
+    if (!['ACTIVE', 'RUNNING'].includes(instance.status)) return this.status(res, 409, { error: 'Studio is available only for an active database.' });
+    if (!instance.encryptedConnectionUri) return this.status(res, 409, { error: 'The database connection is not ready.' });
+    let databaseName = instance.databaseName?.trim() || '';
+    if (instance.planId === 'free' || instance.type === 'shared') {
+      const tenantId = instance.sharedTenantId || instance.providerDeploymentId;
+      if (!tenantId) return this.status(res, 409, { error: 'The shared tenant connection is not available.' });
+      const owned = await this.sharedHosting.getOwned(req.authUser!.userId, tenantId, false);
+      if (!['ACTIVE', 'QUOTA_EXCEEDED'].includes(owned.tenant.status)) return this.status(res, 409, { error: 'The shared allocation is not active.' });
+      databaseName = getSharedTenantLogicalDatabaseName(owned.tenant, owned.database?.databaseName || instance.name);
+    }
+    if (!databaseName) return this.status(res, 409, { error: 'The database connection is not ready.' });
+    const studioUri = buildStudioConnectionUri({ allocatedUri: decrypt(instance.encryptedConnectionUri), databaseName, authenticationHost: instance.host || '', authenticationPort: instance.port || 0 });
+    const handoff = await encryptStudioHandoff({ customerId: req.authUser!.userId, instanceId: instance._id.toString(), databaseName, connectionUri: studioUri });
+    await StudioHandoff.create({ customerId: req.authUser!.userId, instanceId: instance._id, tokenHash: sha256(handoff.payload.jti), expiresAt: handoff.expiresAt });
+    const url = new URL('https://studio.liorandb.com/');
+    url.searchParams.set('handoff', handoff.token);
+    res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer');
+    return { url: url.toString(), expiresAt: handoff.expiresAt.toISOString() };
   }
 
   private async userMutation(req: Request, res: Response, id: string, username: string, action: 'delete') {
