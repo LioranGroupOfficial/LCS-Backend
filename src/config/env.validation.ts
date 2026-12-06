@@ -20,13 +20,6 @@ function unquote(value: string): string {
     ? trimmed.slice(1, -1)
     : trimmed;
 }
-function isStudioHandoffSecret(value: string): boolean {
-  const normalized = unquote(value);
-  if (isHex(normalized, 64)) return true;
-  if (!/^[A-Za-z0-9_-]+$/.test(normalized)) return false;
-  const decoded = Buffer.from(normalized, 'base64url');
-  return decoded.length >= 32 && decoded.length <= 64 && decoded.toString('base64url') === normalized;
-}
 function isCredentialEncryptionKey(value: string): boolean {
   const normalized = unquote(value);
   if (isHex(normalized, 64)) return true;
@@ -54,7 +47,6 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   if (present(config.AUTH_ACCESS_TOKEN_TTL_SECONDS) && Number(config.AUTH_ACCESS_TOKEN_TTL_SECONDS) > 86400 * 7) failures.push('AUTH_ACCESS_TOKEN_TTL_SECONDS must not exceed 7 days');
   if (present(config.AUTH_REFRESH_TOKEN_TTL_SECONDS) && Number(config.AUTH_REFRESH_TOKEN_TTL_SECONDS) > 86400 * 30) failures.push('AUTH_REFRESH_TOKEN_TTL_SECONDS must not exceed 30 days');
   if (present(config.CREDENTIAL_ENCRYPTION_KEY) && !isCredentialEncryptionKey(config.CREDENTIAL_ENCRYPTION_KEY)) failures.push('CREDENTIAL_ENCRYPTION_KEY must encode 32-64 random bytes as base64url or be a 64-character hexadecimal key when configured');
-  if (present(config.LIORANDB_STUDIO_HANDOFF_SECRET) && !isStudioHandoffSecret(config.LIORANDB_STUDIO_HANDOFF_SECRET)) failures.push('LIORANDB_STUDIO_HANDOFF_SECRET must encode 32-64 random bytes as base64url or be a 64-character hexadecimal key when configured');
   const razorpayConfigured = present(config.RAZORPAY_KEY_ID) || present(config.RAZORPAY_KEY_SECRET) || present(config.RAZORPAY_WEBHOOK_SECRET);
   if (razorpayConfigured && (!present(config.RAZORPAY_KEY_ID) || !present(config.RAZORPAY_KEY_SECRET))) failures.push('RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be configured together');
   if (environment === 'production' && (present(config.RAZORPAY_KEY_ID) || present(config.RAZORPAY_KEY_SECRET)) && !present(config.RAZORPAY_WEBHOOK_SECRET)) failures.push('RAZORPAY_WEBHOOK_SECRET is required in production when Razorpay is configured');

@@ -11,7 +11,7 @@ function unquote(value: string): string {
     : trimmed;
 }
 
-function getEncryptionKey(): Buffer {
+export function getCredentialEncryptionKey(): Buffer {
   const raw = process.env.CREDENTIAL_ENCRYPTION_KEY;
   if (!raw) {
     throw new Error('CREDENTIAL_ENCRYPTION_KEY environment variable is not set');
@@ -28,7 +28,7 @@ function getEncryptionKey(): Buffer {
 }
 
 export function encrypt(plaintext: string): string {
-  const key = getEncryptionKey();
+  const key = getCredentialEncryptionKey();
   const iv = randomBytes(IV_LENGTH);
   const cipher = createCipheriv(ALGORITHM, key, iv);
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
@@ -37,7 +37,7 @@ export function encrypt(plaintext: string): string {
 }
 
 export function decrypt(ciphertext: string): string {
-  const key = getEncryptionKey();
+  const key = getCredentialEncryptionKey();
   const parts = ciphertext.split(':');
   if (parts.length !== 3) {
     throw new Error('Invalid ciphertext format');
@@ -69,10 +69,19 @@ export function generateOTP(): string {
 }
 
 export function generateDatabasePassword(length = 24): string {
-  const charset = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*';
-  const bytes = randomBytes(length);
-  return Array.from(bytes)
-    .map((b) => charset[b % charset.length])
-    .join('');
+  const charset = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  if (!Number.isInteger(length) || length < 22) {
+    throw new Error('Database passwords must be at least 22 alphanumeric characters.');
+  }
+  const result: string[] = [];
+  const rejectionLimit = Math.floor(256 / charset.length) * charset.length;
+  while (result.length < length) {
+    for (const byte of randomBytes(length - result.length + 16)) {
+      if (byte >= rejectionLimit) continue;
+      result.push(charset[byte % charset.length]);
+      if (result.length === length) break;
+    }
+  }
+  return result.join('');
 }
 

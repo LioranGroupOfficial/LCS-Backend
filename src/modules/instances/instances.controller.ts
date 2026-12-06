@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { connectToDatabase, BillingInterval, ManagedDatabase, StudioHandoff, User } from '../../database';
+import { connectToDatabase, BillingInterval, HostingNode, ManagedDatabase, StudioHandoff, User } from '../../database';
 import { decrypt, encrypt, sha256 } from '../../common/crypto';
 import { createAuditLog } from '../../common/audit';
 import { createNotification } from '../notifications/notifications.service';
@@ -38,7 +38,7 @@ export class InstancesController {
       const plan = PLANS[inst.planId] || { name: inst.planId, hourlyRatePaise: inst.hourlyRatePaise || 100 };
       const rate = inst.hourlyRatePaise || plan.hourlyRatePaise || 100;
       const calc = calculateInstanceUsage(inst as any, period);
-      return { id: inst._id.toString(), name: inst.name, planId: inst.planId, planName: plan.name, type: inst.type || (inst.planId === 'free' ? 'shared' : 'dedicated'), hourlyRatePaise: rate, hourlyRateFormatted: `${formatPaiseToInr(rate)}/hr`, status: inst.status, host: inst.host, port: inst.port, databaseName: inst.planId === 'free' || inst.type === 'shared' ? getSharedRecordLogicalDatabaseName(inst) : inst.databaseName, backupEnabled: Boolean(inst.backupEnabled), billingStartedAt: inst.billingStartedAt ? new Date(inst.billingStartedAt).toISOString() : null, currentEstimatedUsagePaise: calc.totalPaise, currentEstimatedHours: calc.billableHours, createdAt: inst.createdAt ? new Date(inst.createdAt).toISOString() : new Date().toISOString() };
+      return { id: inst._id.toString(), name: inst.name, planId: inst.planId, planName: inst.planName || plan.name, type: inst.type || (inst.planId === 'free' ? 'shared' : 'dedicated'), hourlyRatePaise: rate, hourlyRateFormatted: `${formatPaiseToInr(rate)}/hr`, status: inst.status, host: inst.host, port: inst.port, databaseName: inst.planId === 'free' || inst.type === 'shared' ? getSharedRecordLogicalDatabaseName(inst) : inst.databaseName, region: (inst as any).region || null, backupEnabled: Boolean(inst.backupEnabled), billingStartedAt: inst.billingStartedAt ? new Date(inst.billingStartedAt).toISOString() : null, currentEstimatedUsagePaise: calc.totalPaise, currentEstimatedHours: calc.billableHours, createdAt: inst.createdAt ? new Date(inst.createdAt).toISOString() : new Date().toISOString() };
     }), pagination: result.pagination };
   }
 
@@ -101,7 +101,7 @@ export class InstancesController {
     if (!instance) return this.status(res, 404, { error: 'Database instance not found.' });
     const plan = PLANS[instance.planId] || { name: instance.planId, hourlyRatePaise: instance.hourlyRatePaise || 100 };
     const calc = calculateInstanceUsage(instance as any, getCurrentMonthPeriod());
-    return { instance: { id: instance._id.toString(), name: instance.name, planId: instance.planId, planName: plan.name, hourlyRatePaise: instance.hourlyRatePaise || plan.hourlyRatePaise || 100, hourlyRateFormatted: `${formatPaiseToInr(instance.hourlyRatePaise || plan.hourlyRatePaise || 100)}/hr`, status: instance.status, type: instance.type, host: instance.host, port: instance.port, databaseName: instance.planId === 'free' || instance.type === 'shared' ? getSharedRecordLogicalDatabaseName(instance) : instance.databaseName, username: instance.username, serverHealth: instance.serverHealth, provisionedAt: instance.provisionedAt ? new Date(instance.provisionedAt).toISOString() : null, hostingNodeId: instance.hostingNodeId?.toString(), sharedTenantId: instance.sharedTenantId, providerDeploymentId: instance.providerDeploymentId, backupEnabled: Boolean(instance.backupEnabled), billingStartedAt: instance.billingStartedAt ? new Date(instance.billingStartedAt).toISOString() : null, currentEstimatedUsagePaise: calc.totalPaise, currentEstimatedHours: calc.billableHours, couponCode: instance.couponCode, couponDiscountPercentage: instance.couponDiscountPercentage, databaseUsers: (instance.databaseUsers || []).map((u) => ({ username: u.username, createdAt: u.createdAt })), createdAt: instance.createdAt ? new Date(instance.createdAt).toISOString() : new Date().toISOString() } };
+    return { instance: { id: instance._id.toString(), name: instance.name, planId: instance.planId, planName: instance.planName || plan.name, hourlyRatePaise: instance.hourlyRatePaise || plan.hourlyRatePaise || 100, hourlyRateFormatted: `${formatPaiseToInr(instance.hourlyRatePaise || plan.hourlyRatePaise || 100)}/hr`, status: instance.status, type: instance.type, host: instance.host, port: instance.port, region: instance.region, databaseName: instance.planId === 'free' || instance.type === 'shared' ? getSharedRecordLogicalDatabaseName(instance) : instance.databaseName, username: instance.username, serverHealth: instance.serverHealth, provisionedAt: instance.provisionedAt ? new Date(instance.provisionedAt).toISOString() : null, hostingNodeId: instance.hostingNodeId?.toString(), sharedTenantId: instance.sharedTenantId, providerDeploymentId: instance.providerDeploymentId, backupEnabled: Boolean(instance.backupEnabled), billingStartedAt: instance.billingStartedAt ? new Date(instance.billingStartedAt).toISOString() : null, currentEstimatedUsagePaise: calc.totalPaise, currentEstimatedHours: calc.billableHours, couponCode: instance.couponCode, couponDiscountPercentage: instance.couponDiscountPercentage, databaseUsers: (instance.databaseUsers || []).map((u) => ({ username: u.username, createdAt: u.createdAt })), createdAt: instance.createdAt ? new Date(instance.createdAt).toISOString() : new Date().toISOString() } };
   }
 
   @Delete(':id')
@@ -133,7 +133,10 @@ export class InstancesController {
     await connectToDatabase(); const inst = await ManagedDatabase.findById(id); if (!inst) return this.status(res, 404, { error: 'Instance not found' });
     if (req.authUser!.role !== 'admin' && inst.customerId.toString() !== req.authUser!.userId && inst.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' });
     const databaseName = inst.planId === 'free' || inst.type === 'shared' ? getSharedRecordLogicalDatabaseName(inst) : inst.databaseName;
-    let uri = ''; if (inst.encryptedConnectionUri) { try { uri = decrypt(inst.encryptedConnectionUri); const parsed = parseLioranDBConnectionUri(uri); if (parsed.username && parsed.password !== undefined) uri = buildLioranDBConnectionUri({ scheme: parsed.scheme, username: parsed.username, password: parsed.password, host: inst.host || parsed.host, port: inst.port || parsed.port, database: databaseName, tls: parsed.tls, transport: parsed.transport, allowHttpFallback: parsed.allowHttpFallback, appName: parsed.appName, authSource: parsed.authSource }); } catch { uri = ''; } }
+    const node = inst.hostingNodeId ? await HostingNode.findById(inst.hostingNodeId).lean() : null;
+    const customerHost = node?.dbUrl || inst.host;
+    const customerPort = node?.port || inst.port;
+    let uri = ''; if (inst.encryptedConnectionUri) { try { uri = decrypt(inst.encryptedConnectionUri); const parsed = parseLioranDBConnectionUri(uri); if (parsed.username && parsed.password !== undefined) uri = buildLioranDBConnectionUri({ username: parsed.username, password: parsed.password, host: customerHost || parsed.host, port: customerPort || parsed.port }); } catch { uri = ''; } }
     if (!uri) return this.status(res, 409, { error: 'The customer connection credentials are not available yet.' });
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate'); res.setHeader('Pragma', 'no-cache'); res.setHeader('Expires', '0');
     await createAuditLog({ actorId: req.authUser!.userId, actorRole: req.authUser!.role, action: 'CREDENTIALS_REVEALED', entityType: 'ManagedDatabase', entityId: id });
@@ -198,11 +201,12 @@ export class InstancesController {
       databaseName = getSharedTenantLogicalDatabaseName(owned.tenant, owned.database?.databaseName || instance.name);
     }
     if (!databaseName) return this.status(res, 409, { error: 'The database connection is not ready.' });
-    const studioUri = buildStudioConnectionUri({ allocatedUri: decrypt(instance.encryptedConnectionUri), databaseName, authenticationHost: instance.host || '', authenticationPort: instance.port || 0 });
+    const node = instance.hostingNodeId ? await HostingNode.findById(instance.hostingNodeId).lean() : null;
+    const studioUri = buildStudioConnectionUri({ allocatedUri: decrypt(instance.encryptedConnectionUri), databaseName, authenticationHost: node?.dbUrl || instance.host || '', authenticationPort: node?.port || instance.port || 0 });
     const handoff = await encryptStudioHandoff({ customerId: req.authUser!.userId, instanceId: instance._id.toString(), databaseName, connectionUri: studioUri });
     await StudioHandoff.create({ customerId: req.authUser!.userId, instanceId: instance._id, tokenHash: sha256(handoff.payload.jti), expiresAt: handoff.expiresAt });
-    const url = new URL('https://studio.liorandb.com/');
-    url.searchParams.set('handoff', handoff.token);
+    const url = new URL('https://studio.liorandb.com/handoff');
+    url.hash = `handoff=${encodeURIComponent(handoff.token)}`;
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer');
     return { url: url.toString(), expiresAt: handoff.expiresAt.toISOString() };
   }

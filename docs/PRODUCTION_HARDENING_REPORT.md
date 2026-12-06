@@ -161,7 +161,7 @@ The CI workflow performs a production dependency audit in GitHub’s network env
 
 ## 10. Required environment and infrastructure
 
-Production must supply the variables documented in `.env.example`, including `LIORANDB_URI` or `MONGODB_URI`, `AUTH_SECRET` (at least 32 characters), a `CREDENTIAL_ENCRYPTION_KEY` encoding 32-64 random bytes as base64url or a 64-character hexadecimal key, `APP_URL`, Razorpay keys/webhook secret, dedicated `CRON_SECRET`, SMTP host/user/password, and `SMTP_PORT=587`. `LIORANDB_STUDIO_HANDOFF_SECRET`, when enabled, follows the same quote-aware key rules. Production must not enable the mock driver or HTTP fallback for remote LioranDB unless the deployment security review explicitly permits it.
+Production must supply the variables documented in `.env.example`, including `LIORANDB_URI` or `MONGODB_URI`, `AUTH_SECRET` (at least 32 characters), a `CREDENTIAL_ENCRYPTION_KEY` encoding 32-64 random bytes as base64url or a 64-character hexadecimal key, `APP_URL`, Razorpay keys/webhook secret, dedicated `CRON_SECRET`, SMTP host/user/password, and `SMTP_PORT=587`. Studio handoff encryption derives its dedicated subkey from `CREDENTIAL_ENCRYPTION_KEY`; no separate handoff secret is configured. Production must not enable the mock driver or HTTP fallback for remote LioranDB unless the deployment security review explicitly permits it.
 
 The reverse proxy must preserve the configured `TRUST_PROXY_HOPS` topology, forward HTTPS correctly, and expose only the public application port. Caddy/VPS changes were not made.
 

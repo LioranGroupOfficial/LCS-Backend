@@ -372,8 +372,8 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
       const nativeUri = buildLioranDBConnectionUri({
         username: effectiveUsername,
         password: customerPassword,
-        host: endpointUrl.hostname,
-        port: endpointUrl.port ? Number(endpointUrl.port) : node.port || 27018,
+        host: node.dbUrl,
+        port: node.port || 27018,
         database: databaseName,
         scheme: isTls ? 'liorandb+https' : 'liorandb',
         tls: isTls,
@@ -384,10 +384,8 @@ export class RealLioranDBProvisioningProvider implements LioranProvisioningProvi
         providerDeploymentId: provisioned.instance_id,
         providerDatabaseId: provisioned.database_id,
         effectiveUsername,
-        connectionHost: endpointUrl.hostname,
-        connectionPort: endpointUrl.port
-          ? Number(endpointUrl.port)
-          : node.port || 27018,
+        connectionHost: node.dbUrl,
+        connectionPort: node.port || 27018,
         httpEndpoint: provisioned.connection?.http_endpoint,
         grpcEndpoint: provisioned.connection?.grpc_endpoint,
         transport,
@@ -854,7 +852,7 @@ export class MockProvisioningProvider implements LioranProvisioningProvider {
   >();
 
   async createDeployment(params: DeploymentParams): Promise<DeploymentResult> {
-    const password = params.password || 'mock_secret_pass_123';
+    const password = params.password || generateDatabasePassword(24);
     const nativeUri = buildLioranDBConnectionUri({
       username: params.username,
       password,
