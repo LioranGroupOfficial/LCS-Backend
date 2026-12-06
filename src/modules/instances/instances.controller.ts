@@ -173,21 +173,23 @@ export class InstancesController {
     if (!instance) return this.status(res, 404, { error: 'Instance not found' });
     if (req.authUser!.role !== 'admin' && instance.customerId.toString() !== req.authUser!.userId && instance.userId?.toString() !== req.authUser!.userId) return this.status(res, 403, { error: 'Unauthorized' });
 
-    let users = instance.databaseUsers || [];
+    const internalUsernames = new Set(['_lioran', '_lioran_system', 'lioran_admin', 'root']);
+    let users = (instance.databaseUsers || []).filter((u) => {
+      const username = u.username?.trim().toLowerCase();
+      return Boolean(username) && !internalUsernames.has(username);
+    });
     if (instance.planId !== 'free' && instance.type !== 'shared') {
-      // Rust is authoritative. Reconcile legacy dashboard records rather than
-      // fabricating users from instance metadata.
+      // Rust supplies live status and identity data. The instance's persisted
+      // databaseUsers list remains the customer ownership boundary: a partial
+      // or filtered Rust response must not make valid persisted users vanish.
       const authoritative = await (await import('../../integrations/liorandb-admin/client')).LioranDBAdminClient.forInstanceAsync(instance).then((client) => client.listUsers());
       const primary = instance.username?.toLowerCase();
-      const ownedIds = new Set((instance.databaseUsers || []).map((u) => u.userId).filter((id): id is string => Boolean(id)));
-      const ownedNames = new Set((instance.databaseUsers || []).map((u) => u.username.toLowerCase()));
+      const ownedIds = new Set(users.map((u) => u.userId).filter((id): id is string => Boolean(id)));
+      const ownedNames = new Set(users.map((u) => u.username.toLowerCase()));
       if (primary) ownedNames.add(primary);
-      // Rust returns the control-plane catalog. The allocation's durable user
-      // ids/names are the ownership boundary; `_lioran` is the only reserved
-      // platform identity and is never customer-visible.
       const visible = authoritative.filter((u) => {
         const name = u.username.toLowerCase();
-        return name !== '_lioran' && name !== '' && (ownedIds.has(u.userId || '') || ownedNames.has(name));
+        return !internalUsernames.has(name) && name !== '' && (ownedIds.has(u.userId || '') || ownedNames.has(name));
       });
       console.info('[Instances] customer user reconciliation', JSON.stringify({ instanceId: id, allocationType: instance.type || 'dedicated', rustUserCount: authoritative.length, customerUserCount: visible.length }));
       const now = new Date();
@@ -202,13 +204,11 @@ export class InstancesController {
           users.push({ userId: remote.userId, username: remote.username, role: remote.role || 'admin', status: remote.status, createdAt: remote.createdAt ? new Date(remote.createdAt) : now });
         }
       }
-      const liveNames = new Set(visible.map((u) => u.username.toLowerCase()));
-      users = users.filter((u) => liveNames.has(u.username.toLowerCase()));
       instance.databaseUsers = users;
       await instance.save();
     }
 
-    const mapped = users.map((u) => ({ userId: u.userId, username: u.username, role: u.role || 'read_write', status: u.status || 'ACTIVE', createdAt: u.createdAt || instance.createdAt }));
+    const mapped = users.map((u) => ({ userId: u.userId, username: u.username, role: u.role || (u.username.toLowerCase() === (instance.username || 'admin').toLowerCase() ? 'admin' : 'read_write'), status: u.status || 'ACTIVE', createdAt: u.createdAt || instance.createdAt, passwordAvailable: Boolean(u.encryptedPassword) }));
     const visible = instance.planId === 'free' ? mapped.filter((u) => u.username.toLowerCase() === (instance.username || '').toLowerCase()).slice(0, 1) : mapped;
     return { success: true, users: visible, maxUsers: instance.planId === 'free' ? 1 : 5, currentCount: visible.length };
   }
